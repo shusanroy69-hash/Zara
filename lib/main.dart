@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -9,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import 'chat_store.dart';
+import 'glass_ui.dart';
+import 'news_service.dart';
 
 // One way of asking Gemini. wait = seconds to wait for the answer to start,
 // then we quickly move on to the next option instead of making you wait.
@@ -17,16 +18,9 @@ class Cfg {
   final bool search; // use Google Search
   final bool fast; // low thinking
   final int wait;
-  const Cfg(this.model, this.search, this.fast, this.wait);
+  final bool code; // let the AI run code for exact math
+  const Cfg(this.model, this.search, this.fast, this.wait, {this.code = false});
 }
-
-// News questions: we fetch today's headlines ourselves (free) and give them to the AI
-bool _isNews(String t) =>
-    RegExp(r'\b(news|headlines?|breaking)\b', caseSensitive: false)
-        .hasMatch(t) ||
-    RegExp('खबर|ख़बर|समाचार|न्यूज़|न्यूज|ब्रेकिंग|খবর|সংবাদ|নিউজ|khabar|samachar',
-            caseSensitive: false)
-        .hasMatch(t);
 
 // Other fresh facts (prices, scores, weather, "who is")
 bool _needsSearch(String t) =>
@@ -34,6 +28,14 @@ bool _needsSearch(String t) =>
             caseSensitive: false)
         .hasMatch(t) ||
     RegExp('मौसम|भाव|कीमत|আবহাওয়া|দাম|স্কোর').hasMatch(t);
+
+// Hard math: big numbers or algebra/calculus words. The AI runs real code for these.
+bool _needsCalc(String t) =>
+    RegExp(r'\d{5,}').hasMatch(t) ||
+    RegExp(r'\b(solve|integral|integrate|derivative|differentiate|equation|determinant|matrix|factorize|factorise|prime factors?|limit|simplify|compound interest|probability|permutations?|combinations?)\b',
+            caseSensitive: false)
+        .hasMatch(t) ||
+    RegExp('समीकरण|हल करो|इंटीग्रल|गुणनखंड').hasMatch(t);
 
 // Short, casual messages (like "hii") go to the fastest model
 bool _isSimple(String t) =>
@@ -44,21 +46,24 @@ bool _isSimple(String t) =>
         .hasMatch(t);
 
 List<Cfg> _plan(String text) {
-  final news = _isNews(text);
+  final news = isNews(text);
   final search = !news && _needsSearch(text);
-  final simple = !news && !search && _isSimple(text);
+  final calc = !news && !search && _needsCalc(text);
+  final simple = !news && !search && !calc && _isSimple(text);
+  final lite = news || simple;
   return [
     // Google Search is free only on Gemini 2.5 models (not on Gemini 3.x)
     if (search) const Cfg('gemini-2.5-flash', true, false, 10),
-    if (simple) const Cfg('gemini-flash-lite-latest', false, true, 5),
+    if (calc) const Cfg('gemini-flash-latest', false, true, 15, code: true),
+    if (lite) const Cfg('gemini-flash-lite-latest', false, true, 5),
     const Cfg('gemini-flash-latest', false, true, 8),
-    if (!simple) const Cfg('gemini-flash-lite-latest', false, true, 5),
+    if (!lite) const Cfg('gemini-flash-lite-latest', false, true, 5),
     const Cfg('gemini-flash-latest', false, false, 15),
   ];
 }
 
 const systemPrompt =
-    'You are a smart, friendly personal AI assistant inside a mobile app, '
+    'Your name is SR Agent. You are a smart, friendly personal AI assistant inside a mobile app, '
     'similar to ChatGPT, Gemini or Claude. Help with any everyday topic: '
     'questions, math, writing, translation, summaries, advice, coding and news. '
     'The user may write in English, Hindi or Bengali. '
@@ -67,20 +72,57 @@ const systemPrompt =
     'no markdown, no asterisks, no # headings, no tables. '
     'Use simple numbered lines for steps. '
     'Answer directly, without long introductions. '
+    'Accuracy matters more than sounding confident: if you are not sure about a fact, say so. '
+    'Never invent names, numbers, dates, links or quotes. '
+    'If a question needs live or very recent data that you were not given, say you do not have it. '
     'For math problems, solve step by step and verify the answer by '
     'substituting it back before replying. '
     'Be concise by default, but give full detail when the user asks for it, '
     'for example step by step math, long writing or code.';
 
-void main() => runApp(const MyApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final p = await SharedPreferences.getInstance();
+  darkMode.value = p.getBool('dark') ?? false;
+  runApp(const MyApp());
+}
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
+
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'My Agent',
-        theme: ThemeData(colorSchemeSeed: Colors.blueGrey, useMaterial3: true),
-        home: const ChatScreen(),
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: darkMode,
+        builder: (_, dark, __) => MaterialApp(
+          title: 'SR Agent',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(
+            useMaterial3: true,
+            brightness: dark ? Brightness.dark : Brightness.light,
+            colorSchemeSeed: const Color(0xFF5B7CFA),
+            scaffoldBackgroundColor: Colors.transparent,
+          ),
+          // The glass background sits behind every screen
+          builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+            value: SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness:
+                  dark ? Brightness.light : Brightness.dark,
+              systemNavigationBarColor:
+                  dark ? const Color(0xFF0B1020) : const Color(0xFFE8F0FF),
+              systemNavigationBarIconBrightness:
+                  dark ? Brightness.light : Brightness.dark,
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                GlassBackground(dark: dark),
+                if (child != null) child,
+              ],
+            ),
+          ),
+          home: const ChatScreen(),
+        ),
       );
 }
 
@@ -91,49 +133,11 @@ class Reply {
   Reply(this.text, this.isError, [this.info]);
 }
 
-// Three bouncing dots, shown while the AI is thinking
-class TypingDots extends StatefulWidget {
-  const TypingDots({super.key});
-  @override
-  State<TypingDots> createState() => _TypingDotsState();
-}
-
-class _TypingDotsState extends State<TypingDots>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1000))
-    ..repeat();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _c,
-        builder: (_, __) => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: List.generate(3, (i) {
-            final t = (_c.value - i * 0.15) % 1.0;
-            final y = t < 0.4 ? -6 * sin(pi * t / 0.4) : 0.0;
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
-              child: Transform.translate(
-                offset: Offset(0, y),
-                child: Container(
-                  width: 9,
-                  height: 9,
-                  decoration: BoxDecoration(
-                      color: Colors.blueGrey.shade600, shape: BoxShape.circle),
-                ),
-              ),
-            );
-          }),
-        ),
-      );
-}
+const _langs = [
+  ['English', 'en_IN'],
+  ['हिंदी', 'hi_IN'],
+  ['বাংলা', 'bn_IN'],
+];
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
@@ -142,6 +146,7 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   // The app always opens with a new, empty chat
   Chat _chat = Chat(id: ChatStore.newId());
   List<Chat> _chats = []; // saved chats shown in the history drawer
@@ -152,6 +157,7 @@ class _ChatScreenState extends State<ChatScreen> {
   http.Client _client = http.Client();
   bool _speechReady = false;
   bool _listening = false;
+  bool _micSent = false; // ignore late speech results after sending
   bool _loading = false;
   Msg? _bot; // the reply that is being written right now
   Msg? _speaking; // the reply that is being read aloud right now
@@ -177,23 +183,33 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  void _note(String text) => ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content: Text(text),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2)));
+
+  // ---------- theme ----------
+  Future<void> _toggleTheme() async {
+    darkMode.value = !darkMode.value;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('dark', darkMode.value);
+  }
+
   // ---------- chats ----------
   Future<void> _refreshChats() async {
     final l = await ChatStore.loadAll();
     if (mounted) setState(() => _chats = l);
   }
 
-  void _busyNote() => ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Please wait for the reply to finish.')));
-
   Future<void> _newChat() async {
-    if (_loading) return _busyNote();
+    if (_loading) return _note('Please wait for the reply to finish.');
     await _stopSpeaking();
     setState(() => _chat = Chat(id: ChatStore.newId()));
   }
 
   Future<void> _openChat(Chat c) async {
-    if (_loading) return _busyNote();
+    if (_loading) return _note('Please wait for the reply to finish.');
     Navigator.pop(context); // close the drawer
     if (c.id == _chat.id) return;
     await _stopSpeaking();
@@ -202,10 +218,16 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _deleteChat(Chat c) async {
-    if (_loading && c.id == _chat.id) return _busyNote();
+    if (_loading && c.id == _chat.id) {
+      return _note('Please wait for the reply to finish.');
+    }
+    final dark = isDark(context);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        backgroundColor:
+            dark ? const Color(0xEE1B2145) : const Color(0xEEFFFFFF),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: const Text('Delete this chat?'),
         actions: [
           TextButton(
@@ -269,10 +291,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _copy(Msg m) async {
     await Clipboard.setData(ClipboardData(text: m.text));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Copied'), duration: Duration(seconds: 1)));
-    }
+    if (mounted) _note('Copied');
   }
 
   Future<void> _initSpeech() async {
@@ -292,8 +311,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _toggleMic() async {
     if (_listening) {
-      await _speech.stop();
       setState(() => _listening = false);
+      await _speech.stop();
+      // wait a moment so the last spoken words are included
+      await Future.delayed(const Duration(milliseconds: 350));
       _send();
       return;
     }
@@ -301,19 +322,75 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!_speechReady) await _initSpeech();
     if (!_speechReady) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text(
-                'Microphone is not available. Please allow microphone permission.')));
+        _note('Microphone is not available. Please allow microphone permission.');
       }
       return;
     }
     _ctrl.clear();
+    _micSent = false;
     setState(() => _listening = true);
     _speech.listen(
       localeId: _micLocale,
       listenFor: const Duration(seconds: 60),
       pauseFor: const Duration(seconds: 4),
-      onResult: (r) => setState(() => _ctrl.text = r.recognizedWords),
+      onResult: (r) {
+        if (_micSent) return;
+        setState(() => _ctrl.text = r.recognizedWords);
+      },
+    );
+  }
+
+  void _pickLanguage() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Glass(
+            radius: 28,
+            blur: 24,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Microphone language',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: fgOf(ctx))),
+                const SizedBox(height: 12),
+                for (final l in _langs)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Pop(
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        setState(() => _micLocale = l[1]);
+                        final p = await SharedPreferences.getInstance();
+                        await p.setString('mic_locale', l[1]);
+                      },
+                      child: GlassBox(
+                        highlight: _micLocale == l[1],
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(l[0],
+                                  style: TextStyle(
+                                      fontSize: 16, color: fgOf(ctx))),
+                            ),
+                            if (_micLocale == l[1])
+                              Icon(Icons.check_rounded, color: fgOf(ctx)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -322,6 +399,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _ctrl.text.trim();
     if (text.isEmpty || _loading) return;
     _ctrl.clear();
+    _micSent = true;
     await _stopSpeaking();
     final chat = _chat;
     if (chat.title == kNewChatTitle) {
@@ -398,6 +476,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (c.search) {
       prompt += ' For recent facts, use Google Search.';
     }
+    if (c.code) {
+      prompt += ' For exact calculations, write and run code, then explain the result in plain text.';
+    }
     if (extra.isNotEmpty) prompt += ' $extra';
     return jsonEncode({
       'systemInstruction': {
@@ -408,6 +489,10 @@ class _ChatScreenState extends State<ChatScreen> {
       if (c.search)
         'tools': [
           {'google_search': {}}
+        ]
+      else if (c.code)
+        'tools': [
+          {'code_execution': {}}
         ],
       if (c.fast)
         'generationConfig': {
@@ -415,54 +500,6 @@ class _ChatScreenState extends State<ChatScreen> {
         },
       'contents': hist,
     });
-  }
-
-  String _unxml(String s) => s
-      .replaceAll('<![CDATA[', '')
-      .replaceAll(']]>', '')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&apos;', "'")
-      .replaceAll('&amp;', '&')
-      .trim();
-
-  // Top headlines from the free Google News feed, in the user's language
-  Future<String> _headlinesContext(String text) async {
-    const failed =
-        'Live news could not be loaded right now. Tell the user this briefly and suggest trying again in a minute.';
-    var hl = 'en-IN';
-    var ceid = 'IN:en';
-    if (RegExp(r'[\u0980-\u09FF]').hasMatch(text)) {
-      hl = 'bn';
-      ceid = 'IN:bn';
-    } else if (RegExp(r'[\u0900-\u097F]').hasMatch(text) ||
-        RegExp(r'hindi|khabar|samachar', caseSensitive: false).hasMatch(text)) {
-      hl = 'hi';
-      ceid = 'IN:hi';
-    }
-    try {
-      final res = await _client
-          .get(Uri.parse('https://news.google.com/rss?hl=$hl&gl=IN&ceid=$ceid'))
-          .timeout(const Duration(seconds: 5));
-      if (res.statusCode != 200) return failed;
-      final xml = utf8.decode(res.bodyBytes, allowMalformed: true);
-      final titles = RegExp(r'<item>.*?<title>(.*?)</title>', dotAll: true)
-          .allMatches(xml)
-          .map((m) => _unxml(m.group(1)!))
-          .where((t) => t.isNotEmpty)
-          .take(12)
-          .toList();
-      if (titles.isEmpty) return failed;
-      final list = [for (var i = 0; i < titles.length; i++) '${i + 1}. ${titles[i]}']
-          .join(' ');
-      return 'Latest top news headlines from Google News, fetched just now: $list '
-          'Use only these headlines to answer the news question, in the language the user asked for. '
-          'Do not invent details beyond the headlines. You may group or summarize them.';
-    } catch (_) {
-      return failed;
-    }
   }
 
   // Streams the answer: onText gets the text written so far
@@ -476,8 +513,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final hist = _context(chat);
     final sw = Stopwatch()..start();
-    // For news questions, fetch today's headlines (free) and give them to the AI
-    final extra = _isNews(userText) ? await _headlinesContext(userText) : '';
+    // For news questions: today's headlines (last 24 hours), free
+    final extra =
+        isNews(userText) ? await headlinesContext(_client, userText) : '';
     int? firstMs;
     var tries = 0;
     String firstError = '';
@@ -489,7 +527,8 @@ class _ChatScreenState extends State<ChatScreen> {
       final first =
           ((firstMs ?? sw.elapsedMilliseconds) / 1000).toStringAsFixed(1);
       final total = (sw.elapsedMilliseconds / 1000).toStringAsFixed(1);
-      return '$name${c.search ? '+search' : ''} · first ${first}s · total ${total}s${tries > 1 ? ' · try $tries' : ''}${extra.startsWith('Latest') ? ' · news' : ''}';
+      final tags = '${c.search ? '+search' : ''}${c.code ? '+calc' : ''}';
+      return '$name$tags · first ${first}s · total ${total}s${tries > 1 ? ' · try $tries' : ''}${extra.startsWith('Latest') ? ' · news' : ''}';
     }
 
     for (final c in _plan(userText)) {
@@ -520,7 +559,7 @@ class _ChatScreenState extends State<ChatScreen> {
         var buffer = '';
         await for (final chunk in res.stream
             .transform(utf8.decoder)
-            .timeout(const Duration(seconds: 20))) {
+            .timeout(const Duration(seconds: 25))) {
           buffer += chunk;
           int nl;
           while ((nl = buffer.indexOf('\n')) >= 0) {
@@ -568,207 +607,346 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // ---------- screen ----------
-  Widget _bubble(Widget child, {required bool mine, bool error = false}) =>
-      Align(
-        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.all(10),
-          constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.85),
-          decoration: BoxDecoration(
-            color: error
-                ? Colors.red.shade50
-                : mine
-                    ? Colors.blueGrey.shade100
-                    : Colors.grey.shade200,
-            borderRadius: BorderRadius.circular(12),
+  Widget _header(bool dark) => SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+          child: Glass(
+            radius: 26,
+            blur: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Row(
+              children: [
+                GlassIconButton(
+                  icon: Icons.menu_rounded,
+                  tip: 'Chat history',
+                  onTap: () => _scaffoldKey.currentState?.openDrawer(),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('SR Agent',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: fgOf(context))),
+                ),
+                GlassIconButton(
+                    icon: Icons.add_comment_outlined,
+                    tip: 'New chat',
+                    onTap: _newChat),
+                const SizedBox(width: 4),
+                GlassIconButton(
+                    icon: Icons.language_rounded,
+                    tip: 'Microphone language',
+                    onTap: _pickLanguage),
+                const SizedBox(width: 4),
+                GlassIconButton(
+                  icon: Icons.settings_outlined,
+                  tip: 'Settings',
+                  onTap: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const SettingsScreen())),
+                ),
+                const SizedBox(width: 6),
+                ThemePill(dark: dark, onTap: _toggleTheme),
+              ],
+            ),
           ),
-          child: child,
         ),
       );
 
-  Widget _actionButton(IconData icon, String tip, VoidCallback onTap) =>
-      IconButton(
-        icon: Icon(icon),
-        iconSize: 20,
-        color: Colors.blueGrey,
-        tooltip: tip,
-        visualDensity: VisualDensity.compact,
-        onPressed: onTap,
-      );
-
   Widget _item(Msg m) {
+    final fg = fgOf(context);
     // Copy and Play buttons appear under a finished reply
     final showActions = !m.mine && !m.isError && !identical(m, _bot);
     final playing = identical(_speaking, m);
+    final tint = m.isError
+        ? const Color(0xFFFF6B6B)
+        : m.mine
+            ? const Color(0xFF6C8CFF)
+            : null;
     return Column(
       crossAxisAlignment:
           m.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
-        _bubble(SelectableText(m.text), mine: m.mine, error: m.isError),
-        if (showActions)
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _actionButton(Icons.copy_outlined, 'Copy', () => _copy(m)),
-              _actionButton(
-                  playing
-                      ? Icons.stop_circle_outlined
-                      : Icons.volume_up_outlined,
-                  playing ? 'Stop' : 'Listen',
-                  () => _togglePlay(m)),
-              if (m.info != null)
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(m.info!,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            const TextStyle(fontSize: 11, color: Colors.grey)),
-                  ),
-                ),
-            ],
+        Align(
+          alignment: m.mine ? Alignment.centerRight : Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxWidth: MediaQuery.of(context).size.width * 0.86),
+            child: GlassBox(
+              tint: tint,
+              child: SelectableText(m.text,
+                  style: TextStyle(color: fg, fontSize: 15.5, height: 1.35)),
+            ),
           ),
+        ),
+        if (showActions)
+          Padding(
+            padding: const EdgeInsets.only(top: 6, left: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GlassIconButton(
+                    icon: Icons.copy_rounded,
+                    size: 30,
+                    tip: 'Copy',
+                    onTap: () => _copy(m)),
+                const SizedBox(width: 8),
+                GlassIconButton(
+                    icon: playing
+                        ? Icons.stop_rounded
+                        : Icons.volume_up_rounded,
+                    size: 30,
+                    tip: playing ? 'Stop' : 'Listen',
+                    onTap: () => _togglePlay(m)),
+                if (m.info != null)
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 10),
+                      child: Text(m.info!,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11, color: fg.withAlpha(130))),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 8),
       ],
     );
   }
 
-  Widget _drawer() => Drawer(
-        child: SafeArea(
-          child: Column(
+  Widget _emptyState() {
+    final fg = fgOf(context);
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlassBox(
+            radius: 40,
+            padding: const EdgeInsets.all(20),
+            highlight: true,
+            child: Icon(Icons.auto_awesome_rounded, size: 34, color: fg),
+          ),
+          const SizedBox(height: 16),
+          Text('How can I help you today?',
+              style: TextStyle(
+                  fontSize: 19, fontWeight: FontWeight.w600, color: fg)),
+        ],
+      ),
+    );
+  }
+
+  Widget _inputBar() {
+    final fg = fgOf(context);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+        child: Glass(
+          radius: 30,
+          blur: 20,
+          padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
+          child: Row(
             children: [
-              ListTile(
-                leading: const Icon(Icons.add),
-                title: const Text('New chat'),
-                onTap: () {
-                  if (_loading) return _busyNote();
-                  Navigator.pop(context);
-                  _newChat();
-                },
+              GlassIconButton(
+                icon: _listening ? Icons.stop_rounded : Icons.mic_rounded,
+                size: 40,
+                color: _listening ? const Color(0xFFFF5252) : null,
+                tip: 'Speak',
+                onTap: _toggleMic,
               ),
-              const Divider(height: 1),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text('Chat history',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  controller: _ctrl,
+                  minLines: 1,
+                  maxLines: 4,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.send,
+                  style: TextStyle(color: fg, fontSize: 16),
+                  cursorColor: fg,
+                  decoration: InputDecoration(
+                    hintText: 'Speak or type...',
+                    hintStyle: TextStyle(color: fg.withAlpha(130)),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                  ),
+                  onSubmitted: (_) => _send(),
                 ),
               ),
-              Expanded(
-                child: _chats.isEmpty
-                    ? const Center(child: Text('No chats yet'))
-                    : ListView(
-                        children: _chats.map((c) {
-                          final d =
-                              DateTime.fromMillisecondsSinceEpoch(c.updated);
-                          return ListTile(
-                            selected: c.id == _chat.id,
-                            title: Text(c.title,
-                                maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text('${d.day}/${d.month}/${d.year}'),
-                            onTap: () => _openChat(c),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _deleteChat(c),
-                            ),
-                          );
-                        }).toList(),
-                      ),
+              const SizedBox(width: 6),
+              Pop(
+                onTap: _send,
+                child: Opacity(
+                  opacity: _loading ? 0.5 : 1,
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                          colors: [Color(0xFF6C8CFF), Color(0xFF8E5CFF)]),
+                    ),
+                    child: const Icon(Icons.arrow_upward_rounded,
+                        color: Colors.white, size: 22),
+                  ),
+                ),
               ),
             ],
           ),
         ),
-      );
+      ),
+    );
+  }
+
+  Widget _drawer() {
+    final fg = fgOf(context);
+    return Drawer(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Glass(
+            radius: 28,
+            blur: 24,
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              children: [
+                Pop(
+                  onTap: () {
+                    if (_loading) {
+                      return _note('Please wait for the reply to finish.');
+                    }
+                    Navigator.pop(context);
+                    _newChat();
+                  },
+                  child: GlassBox(
+                    highlight: true,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.add_rounded, color: fg),
+                        const SizedBox(width: 10),
+                        Text('New chat',
+                            style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: fg)),
+                      ],
+                    ),
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(4, 16, 4, 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Chat history',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+                ),
+                Expanded(
+                  child: _chats.isEmpty
+                      ? Center(
+                          child: Text('No chats yet',
+                              style: TextStyle(color: fg.withAlpha(150))))
+                      : ListView(
+                          padding: EdgeInsets.zero,
+                          children: _chats.map((c) {
+                            final d =
+                                DateTime.fromMillisecondsSinceEpoch(c.updated);
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Pop(
+                                onTap: () => _openChat(c),
+                                child: GlassBox(
+                                  highlight: c.id == _chat.id,
+                                  padding: const EdgeInsets.fromLTRB(
+                                      14, 8, 6, 8),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(c.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: fg)),
+                                            Text(
+                                                '${d.day}/${d.month}/${d.year}',
+                                                style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: fg.withAlpha(150))),
+                                          ],
+                                        ),
+                                      ),
+                                      GlassIconButton(
+                                        icon: Icons.delete_outline_rounded,
+                                        size: 32,
+                                        onTap: () => _deleteChat(c),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final dark = isDark(context);
     final typing = _loading && _bot == null;
     final msgs = _chat.msgs;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('My Agent'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.add_comment_outlined),
-            tooltip: 'New chat',
-            onPressed: _newChat,
-          ),
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.language),
-            tooltip: 'Microphone language',
-            initialValue: _micLocale,
-            onSelected: (v) async {
-              setState(() => _micLocale = v);
-              final p = await SharedPreferences.getInstance();
-              p.setString('mic_locale', v);
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'en_IN', child: Text('English')),
-              PopupMenuItem(value: 'hi_IN', child: Text('हिंदी')),
-              PopupMenuItem(value: 'bn_IN', child: Text('বাংলা')),
-            ],
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings),
-            onPressed: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => const SettingsScreen())),
-          ),
-        ],
-      ),
+      key: _scaffoldKey,
+      backgroundColor: Colors.transparent,
       drawer: _drawer(),
       onDrawerChanged: (open) {
         if (open) _refreshChats();
       },
       body: Column(
         children: [
+          _header(dark),
           Expanded(
             child: msgs.isEmpty && !_loading
-                ? const Center(
-                    child: Text('How can I help you today?',
-                        style: TextStyle(fontSize: 18, color: Colors.blueGrey)),
-                  )
+                ? _emptyState()
                 : ListView.builder(
                     controller: _scroll,
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
                     itemCount: msgs.length + (typing ? 1 : 0),
                     itemBuilder: (_, i) {
                       if (i == msgs.length) {
-                        return _bubble(const TypingDots(), mine: false);
+                        return const Align(
+                          alignment: Alignment.centerLeft,
+                          child: GlassBox(child: TypingDots()),
+                        );
                       }
                       return _item(msgs[i]);
                     },
                   ),
           ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(_listening ? Icons.stop : Icons.mic),
-                    color: _listening ? Colors.red : null,
-                    onPressed: _toggleMic,
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _ctrl,
-                      minLines: 1,
-                      maxLines: 4,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.send,
-                      decoration: const InputDecoration(
-                          hintText: 'Speak or type...',
-                          border: OutlineInputBorder()),
-                      onSubmitted: (_) => _send(),
-                    ),
-                  ),
-                  IconButton(icon: const Icon(Icons.send), onPressed: _send),
-                ],
-              ),
-            ),
-          ),
+          _inputBar(),
         ],
       ),
     );
@@ -783,7 +961,14 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _keyCtrl = TextEditingController();
-  final apps = ['Gmail', 'WhatsApp', 'Instagram', 'Facebook', 'YouTube', 'Gallery'];
+  final apps = const {
+    'Gmail': Icons.mail_outline_rounded,
+    'WhatsApp': Icons.chat_bubble_outline_rounded,
+    'Instagram': Icons.camera_alt_outlined,
+    'Facebook': Icons.groups_outlined,
+    'YouTube': Icons.play_circle_outline_rounded,
+    'Gallery': Icons.photo_library_outlined,
+  };
 
   @override
   void initState() {
@@ -796,34 +981,142 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final p = await SharedPreferences.getInstance();
     await p.setString('api_key', _keyCtrl.text.trim());
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('API key saved successfully')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('API key saved successfully'),
+          behavior: SnackBarBehavior.floating));
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Settings')),
-        body: ListView(
-          padding: const EdgeInsets.all(12),
-          children: [
-            TextField(
-              controller: _keyCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                  labelText: 'Gemini API key', border: OutlineInputBorder()),
+  Widget build(BuildContext context) {
+    final fg = fgOf(context);
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Column(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              child: Glass(
+                radius: 26,
+                blur: 20,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                child: Row(
+                  children: [
+                    GlassIconButton(
+                      icon: Icons.arrow_back_rounded,
+                      tip: 'Back',
+                      onTap: () => Navigator.pop(context),
+                    ),
+                    const SizedBox(width: 10),
+                    Text('Settings',
+                        style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: fg)),
+                  ],
+                ),
+              ),
             ),
-            const SizedBox(height: 8),
-            ElevatedButton(onPressed: _save, child: const Text('Save')),
-            const Divider(height: 32),
-            const Text('Connections',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            // Structure only for now; each app will be added one by one later
-            ...apps.map((a) => ListTile(
-                  title: Text(a),
-                  trailing: const Text('Coming soon'),
-                )),
-          ],
-        ),
-      );
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+              children: [
+                Glass(
+                  radius: 24,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Gemini API key',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700, color: fg)),
+                      const SizedBox(height: 10),
+                      GlassBox(
+                        radius: 16,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: TextField(
+                          controller: _keyCtrl,
+                          obscureText: true,
+                          style: TextStyle(color: fg),
+                          cursorColor: fg,
+                          decoration: InputDecoration(
+                            hintText: 'Paste your key here',
+                            hintStyle: TextStyle(color: fg.withAlpha(130)),
+                            border: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Pop(
+                        onTap: _save,
+                        child: Container(
+                          height: 46,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(23),
+                            gradient: const LinearGradient(colors: [
+                              Color(0xFF6C8CFF),
+                              Color(0xFF8E5CFF)
+                            ]),
+                          ),
+                          child: const Text('Save',
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 16)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Glass(
+                  radius: 24,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Connections',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700, color: fg)),
+                      const SizedBox(height: 10),
+                      // Structure only for now; each app will be added one by one later
+                      for (final e in apps.entries)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: GlassBox(
+                            radius: 16,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 12),
+                            child: Row(
+                              children: [
+                                Icon(e.value, color: fg, size: 22),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(e.key,
+                                      style:
+                                          TextStyle(fontSize: 15, color: fg)),
+                                ),
+                                Text('Coming soon',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: fg.withAlpha(150))),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

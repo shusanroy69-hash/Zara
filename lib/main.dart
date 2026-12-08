@@ -5,8 +5,14 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
-// मॉडल का नाम बदलना हो तो सिर्फ़ यहीं बदलें
-const geminiModel = 'gemini-2.0-flash';
+// Change the model name here only if needed
+const geminiModel = 'gemini-flash-latest';
+
+const systemPrompt =
+    'You are a helpful personal assistant inside a mobile app. '
+    'The user may write in English, Hindi or Bengali. '
+    'Always reply in the same language and script the user used. '
+    'Keep answers short and clear, because they will be read aloud.';
 
 void main() => runApp(const MyApp());
 
@@ -14,7 +20,7 @@ class MyApp extends StatelessWidget {
   const MyApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'मेरा एजेंट',
+        title: 'My Agent',
         theme: ThemeData(colorSchemeSeed: Colors.blueGrey, useMaterial3: true),
         home: const ChatScreen(),
       );
@@ -39,11 +45,14 @@ class _ChatScreenState extends State<ChatScreen> {
   final _tts = FlutterTts();
   bool _listening = false;
   bool _loading = false;
+  // Language used for the microphone (speech to text)
+  String _micLocale = 'hi_IN';
 
-  @override
-  void initState() {
-    super.initState();
-    _tts.setLanguage('hi-IN');
+  // Pick the voice language from the script of the reply
+  String _ttsLang(String t) {
+    if (RegExp(r'[\u0980-\u09FF]').hasMatch(t)) return 'bn-IN';
+    if (RegExp(r'[\u0900-\u097F]').hasMatch(t)) return 'hi-IN';
+    return 'en-IN';
   }
 
   Future<void> _toggleMic() async {
@@ -57,7 +66,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!ok) return;
     setState(() => _listening = true);
     _speech.listen(
-      localeId: 'hi_IN',
+      localeId: _micLocale,
       onResult: (r) => setState(() => _ctrl.text = r.recognizedWords),
     );
   }
@@ -75,19 +84,25 @@ class _ChatScreenState extends State<ChatScreen> {
       _msgs.add(Msg(reply, false));
       _loading = false;
     });
+    await _tts.setLanguage(_ttsLang(reply));
     _tts.speak(reply);
   }
 
   Future<String> _askGemini() async {
     final prefs = await SharedPreferences.getInstance();
-    final key = prefs.getString('api_key') ?? '';
-    if (key.isEmpty) return 'पहले सेटिंग्स में Gemini API key डालें।';
+    final key = (prefs.getString('api_key') ?? '').trim();
+    if (key.isEmpty) return 'Please add your Gemini API key in Settings first.';
     try {
       final res = await http.post(
         Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent?key=$key'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
+          'systemInstruction': {
+            'parts': [
+              {'text': systemPrompt}
+            ]
+          },
           'contents': _msgs
               .map((m) => {
                     'role': m.mine ? 'user' : 'model',
@@ -99,17 +114,32 @@ class _ChatScreenState extends State<ChatScreen> {
         }),
       );
       final data = jsonDecode(res.body);
+      if (res.statusCode != 200) {
+        final msg = data['error']?['message'] ?? res.body;
+        return 'Error ${res.statusCode}: $msg';
+      }
       return data['candidates'][0]['content']['parts'][0]['text'];
     } catch (e) {
-      return 'कुछ गड़बड़ हुई। इंटरनेट या API key चेक करें।';
+      return 'Error: $e';
     }
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Text('मेरा एजेंट'),
+          title: const Text('My Agent'),
           actions: [
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.language),
+              tooltip: 'Microphone language',
+              initialValue: _micLocale,
+              onSelected: (v) => setState(() => _micLocale = v),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'en_IN', child: Text('English')),
+                PopupMenuItem(value: 'hi_IN', child: Text('हिंदी')),
+                PopupMenuItem(value: 'bn_IN', child: Text('বাংলা')),
+              ],
+            ),
             IconButton(
               icon: const Icon(Icons.settings),
               onPressed: () => Navigator.push(context,
@@ -134,7 +164,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       constraints: BoxConstraints(
                           maxWidth: MediaQuery.of(context).size.width * 0.8),
                       decoration: BoxDecoration(
-                        color: m.mine ? Colors.blueGrey.shade100 : Colors.grey.shade200,
+                        color: m.mine
+                            ? Colors.blueGrey.shade100
+                            : Colors.grey.shade200,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(m.text),
@@ -144,26 +176,28 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             if (_loading) const LinearProgressIndicator(),
-            Padding(
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(_listening ? Icons.stop : Icons.mic),
-                    color: _listening ? Colors.red : null,
-                    onPressed: _toggleMic,
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _ctrl,
-                      decoration: const InputDecoration(
-                          hintText: 'बोलें या लिखें...',
-                          border: OutlineInputBorder()),
-                      onSubmitted: (_) => _send(),
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: Icon(_listening ? Icons.stop : Icons.mic),
+                      color: _listening ? Colors.red : null,
+                      onPressed: _toggleMic,
                     ),
-                  ),
-                  IconButton(icon: const Icon(Icons.send), onPressed: _send),
-                ],
+                    Expanded(
+                      child: TextField(
+                        controller: _ctrl,
+                        decoration: const InputDecoration(
+                            hintText: 'Speak or type...',
+                            border: OutlineInputBorder()),
+                        onSubmitted: (_) => _send(),
+                      ),
+                    ),
+                    IconButton(icon: const Icon(Icons.send), onPressed: _send),
+                  ],
+                ),
               ),
             ),
           ],
@@ -192,14 +226,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final p = await SharedPreferences.getInstance();
     await p.setString('api_key', _keyCtrl.text.trim());
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('सेव हो गया')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('API key saved successfully')));
     }
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('सेटिंग्स')),
+        appBar: AppBar(title: const Text('Settings')),
         body: ListView(
           padding: const EdgeInsets.all(12),
           children: [
@@ -210,13 +244,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   labelText: 'Gemini API key', border: OutlineInputBorder()),
             ),
             const SizedBox(height: 8),
-            ElevatedButton(onPressed: _save, child: const Text('सेव करें')),
+            ElevatedButton(onPressed: _save, child: const Text('Save')),
             const Divider(height: 32),
-            const Text('कनेक्शन', style: TextStyle(fontWeight: FontWeight.bold)),
-            // अभी सिर्फ़ ढांचा है, हर ऐप बाद में एक-एक करके जोड़ेंगे
+            const Text('Connections',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            // Structure only for now; each app will be added one by one later
             ...apps.map((a) => ListTile(
                   title: Text(a),
-                  trailing: const Text('जल्द'),
+                  trailing: const Text('Coming soon'),
                 )),
           ],
         ),

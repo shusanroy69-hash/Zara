@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 // Change the model name here only if needed
-const geminiModel = 'gemini-flash-latest';
+const geminiModels = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
 
 const systemPrompt =
     'You are a helpful personal assistant inside a mobile app. '
@@ -92,36 +92,52 @@ class _ChatScreenState extends State<ChatScreen> {
     final prefs = await SharedPreferences.getInstance();
     final key = (prefs.getString('api_key') ?? '').trim();
     if (key.isEmpty) return 'Please add your Gemini API key in Settings first.';
-    try {
-      final res = await http.post(
-        Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent?key=$key'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'systemInstruction': {
-            'parts': [
-              {'text': systemPrompt}
-            ]
-          },
-          'contents': _msgs
-              .map((m) => {
-                    'role': m.mine ? 'user' : 'model',
-                    'parts': [
-                      {'text': m.text}
-                    ]
-                  })
-              .toList(),
-        }),
-      );
-      final data = jsonDecode(res.body);
-      if (res.statusCode != 200) {
-        final msg = data['error']?['message'] ?? res.body;
-        return 'Error ${res.statusCode}: $msg';
+
+    final body = jsonEncode({
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt}
+        ]
+      },
+      'contents': _msgs
+          .map((m) => {
+                'role': m.mine ? 'user' : 'model',
+                'parts': [
+                  {'text': m.text}
+                ]
+              })
+          .toList(),
+    });
+
+    String firstError = '';
+    // Try each model; retry a few times when Google is busy (503/429/500)
+    for (final model in geminiModels) {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        try {
+          final res = await http.post(
+            Uri.parse(
+                'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$key'),
+            headers: {'Content-Type': 'application/json'},
+            body: body,
+          );
+          final data = jsonDecode(res.body);
+          if (res.statusCode == 200) {
+            return data['candidates'][0]['content']['parts'][0]['text'];
+          }
+          final msg = data['error']?['message'] ?? res.body;
+          if (firstError.isEmpty) firstError = 'Error ${res.statusCode}: $msg';
+          final busy = res.statusCode == 503 ||
+              res.statusCode == 429 ||
+              res.statusCode == 500;
+          if (!busy) break; // other errors: go to the next model
+          await Future.delayed(Duration(seconds: 2 * (attempt + 1)));
+        } catch (e) {
+          if (firstError.isEmpty) firstError = 'Error: $e';
+          break;
+        }
       }
-      return data['candidates'][0]['content']['parts'][0]['text'];
-    } catch (e) {
-      return 'Error: $e';
     }
+    return firstError;
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
@@ -9,21 +10,52 @@ import 'package:speech_to_text/speech_to_text.dart';
 
 import 'chat_store.dart';
 
-// Each request tries these in order if Google is busy or a feature fails.
-// search = use Google Search, fast = low thinking (quicker first words)
+// One way of asking Gemini. wait = seconds to wait for the answer to start,
+// then we quickly move on to the next option instead of making you wait.
 class Cfg {
   final String model;
-  final bool search;
-  final bool fast;
-  const Cfg(this.model, this.search, this.fast);
+  final bool search; // use Google Search
+  final bool fast; // low thinking
+  final int wait;
+  const Cfg(this.model, this.search, this.fast, this.wait);
 }
 
-const configs = [
-  Cfg('gemini-flash-latest', true, true),
-  Cfg('gemini-flash-latest', false, true),
-  Cfg('gemini-flash-lite-latest', false, true),
-  Cfg('gemini-flash-latest', false, false),
-];
+// News questions: we fetch today's headlines ourselves (free) and give them to the AI
+bool _isNews(String t) =>
+    RegExp(r'\b(news|headlines?|breaking)\b', caseSensitive: false)
+        .hasMatch(t) ||
+    RegExp('खबर|ख़बर|समाचार|न्यूज़|न्यूज|ब्रेकिंग|খবর|সংবাদ|নিউজ|khabar|samachar',
+            caseSensitive: false)
+        .hasMatch(t);
+
+// Other fresh facts (prices, scores, weather, "who is")
+bool _needsSearch(String t) =>
+    RegExp(r'\b(latest|weather|price|score|stock|stocks|results?|who is|who are|who won)\b',
+            caseSensitive: false)
+        .hasMatch(t) ||
+    RegExp('मौसम|भाव|कीमत|আবহাওয়া|দাম|স্কোর').hasMatch(t);
+
+// Short, casual messages (like "hii") go to the fastest model
+bool _isSimple(String t) =>
+    t.length <= 40 &&
+    !RegExp(r'[0-9=+*/^%]').hasMatch(t) &&
+    !RegExp(r'\b(solve|calculate|integral|derivative|equation|limit|prove|code|program|essay|letter|email)\b',
+            caseSensitive: false)
+        .hasMatch(t);
+
+List<Cfg> _plan(String text) {
+  final news = _isNews(text);
+  final search = !news && _needsSearch(text);
+  final simple = !news && !search && _isSimple(text);
+  return [
+    // Google Search is free only on Gemini 2.5 models (not on Gemini 3.x)
+    if (search) const Cfg('gemini-2.5-flash', true, false, 10),
+    if (simple) const Cfg('gemini-flash-lite-latest', false, true, 5),
+    const Cfg('gemini-flash-latest', false, true, 8),
+    if (!simple) const Cfg('gemini-flash-lite-latest', false, true, 5),
+    const Cfg('gemini-flash-latest', false, false, 15),
+  ];
+}
 
 const systemPrompt =
     'You are a smart, friendly personal AI assistant inside a mobile app, '
@@ -55,7 +87,8 @@ class MyApp extends StatelessWidget {
 class Reply {
   final String text;
   final bool isError;
-  Reply(this.text, this.isError);
+  final String? info;
+  Reply(this.text, this.isError, [this.info]);
 }
 
 // Three bouncing dots, shown while the AI is thinking
@@ -116,6 +149,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   final _speech = SpeechToText();
   final _tts = FlutterTts();
+  http.Client _client = http.Client();
   bool _speechReady = false;
   bool _listening = false;
   bool _loading = false;
@@ -127,6 +161,10 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    // Open the connection to Google early, so the first message is faster
+    _client
+        .get(Uri.parse('https://generativelanguage.googleapis.com/'))
+        .catchError((_) => http.Response('', 0));
     _tts.setCompletionHandler(() {
       if (mounted && _speaking != null) setState(() => _speaking = null);
     });
@@ -296,7 +334,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _scrollDown();
 
-    final r = await _askGemini(chat, (t) {
+    final r = await _askGemini(chat, text, (t) {
       if (!mounted) return;
       setState(() {
         if (_bot == null) {
@@ -314,8 +352,9 @@ class _ChatScreenState extends State<ChatScreen> {
         chat.msgs.add(Msg(r.text, false, isError: true));
       } else if (_bot != null) {
         _bot!.text = r.text;
+        _bot!.info = r.info;
       } else {
-        chat.msgs.add(Msg(r.text, false));
+        chat.msgs.add(Msg(r.text, false, info: r.info));
       }
       _bot = null;
       _loading = false;
@@ -350,15 +389,16 @@ class _ChatScreenState extends State<ChatScreen> {
     return out;
   }
 
-  String _buildBody(Cfg c, List<Map<String, dynamic>> hist) {
+  String _buildBody(Cfg c, List<Map<String, dynamic>> hist, String extra) {
     // The AI has no clock, so we tell it the current date and time
     final now = DateTime.now();
     var prompt = '$systemPrompt '
         'Current local date and time of the user: $now '
         '(${now.timeZoneName}, UTC offset ${now.timeZoneOffset}).';
     if (c.search) {
-      prompt += ' For news or recent facts, use Google Search.';
+      prompt += ' For recent facts, use Google Search.';
     }
+    if (extra.isNotEmpty) prompt += ' $extra';
     return jsonEncode({
       'systemInstruction': {
         'parts': [
@@ -377,8 +417,57 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  String _unxml(String s) => s
+      .replaceAll('<![CDATA[', '')
+      .replaceAll(']]>', '')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&amp;', '&')
+      .trim();
+
+  // Top headlines from the free Google News feed, in the user's language
+  Future<String> _headlinesContext(String text) async {
+    const failed =
+        'Live news could not be loaded right now. Tell the user this briefly and suggest trying again in a minute.';
+    var hl = 'en-IN';
+    var ceid = 'IN:en';
+    if (RegExp(r'[\u0980-\u09FF]').hasMatch(text)) {
+      hl = 'bn';
+      ceid = 'IN:bn';
+    } else if (RegExp(r'[\u0900-\u097F]').hasMatch(text) ||
+        RegExp(r'hindi|khabar|samachar', caseSensitive: false).hasMatch(text)) {
+      hl = 'hi';
+      ceid = 'IN:hi';
+    }
+    try {
+      final res = await _client
+          .get(Uri.parse('https://news.google.com/rss?hl=$hl&gl=IN&ceid=$ceid'))
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return failed;
+      final xml = utf8.decode(res.bodyBytes, allowMalformed: true);
+      final titles = RegExp(r'<item>.*?<title>(.*?)</title>', dotAll: true)
+          .allMatches(xml)
+          .map((m) => _unxml(m.group(1)!))
+          .where((t) => t.isNotEmpty)
+          .take(12)
+          .toList();
+      if (titles.isEmpty) return failed;
+      final list = [for (var i = 0; i < titles.length; i++) '${i + 1}. ${titles[i]}']
+          .join(' ');
+      return 'Latest top news headlines from Google News, fetched just now: $list '
+          'Use only these headlines to answer the news question, in the language the user asked for. '
+          'Do not invent details beyond the headlines. You may group or summarize them.';
+    } catch (_) {
+      return failed;
+    }
+  }
+
   // Streams the answer: onText gets the text written so far
-  Future<Reply> _askGemini(Chat chat, void Function(String) onText) async {
+  Future<Reply> _askGemini(
+      Chat chat, String userText, void Function(String) onText) async {
     final prefs = await SharedPreferences.getInstance();
     final key = (prefs.getString('api_key') ?? '').trim();
     if (key.isEmpty) {
@@ -386,79 +475,92 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     final hist = _context(chat);
+    final sw = Stopwatch()..start();
+    // For news questions, fetch today's headlines (free) and give them to the AI
+    final extra = _isNews(userText) ? await _headlinesContext(userText) : '';
+    int? firstMs;
+    var tries = 0;
     String firstError = '';
-    for (final c in configs) {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        final client = http.Client();
-        var full = '';
-        try {
-          final req = http.Request(
-              'POST',
-              Uri.parse(
-                  'https://generativelanguage.googleapis.com/v1beta/models/${c.model}:streamGenerateContent?alt=sse&key=$key'));
-          req.headers['Content-Type'] = 'application/json';
-          req.body = _buildBody(c, hist);
-          final res =
-              await client.send(req).timeout(const Duration(seconds: 30));
 
-          if (res.statusCode != 200) {
-            final raw = await res.stream.bytesToString();
-            var msg = raw;
-            try {
-              msg = jsonDecode(raw)['error']?['message'] ?? raw;
-            } catch (_) {}
-            if (firstError.isEmpty) {
-              firstError = 'Error ${res.statusCode}: $msg';
-            }
-            // 503/500: Google is busy, wait and retry once. Others: next option.
-            if (res.statusCode == 503 || res.statusCode == 500) {
-              await Future.delayed(const Duration(seconds: 1));
-              continue;
-            }
-            break;
+    // Small caption under the reply: which model, and how fast
+    String info(Cfg c) {
+      final name =
+          c.model.replaceFirst('gemini-', '').replaceFirst('-latest', '');
+      final first =
+          ((firstMs ?? sw.elapsedMilliseconds) / 1000).toStringAsFixed(1);
+      final total = (sw.elapsedMilliseconds / 1000).toStringAsFixed(1);
+      return '$name${c.search ? '+search' : ''} · first ${first}s · total ${total}s${tries > 1 ? ' · try $tries' : ''}${extra.startsWith('Latest') ? ' · news' : ''}';
+    }
+
+    for (final c in _plan(userText)) {
+      tries++;
+      var full = '';
+      try {
+        final req = http.Request(
+            'POST',
+            Uri.parse(
+                'https://generativelanguage.googleapis.com/v1beta/models/${c.model}:streamGenerateContent?alt=sse&key=$key'));
+        req.headers['Content-Type'] = 'application/json';
+        req.body = _buildBody(c, hist, extra);
+        // If Google does not start answering in time, try the next option
+        final res = await _client.send(req).timeout(Duration(seconds: c.wait));
+
+        if (res.statusCode != 200) {
+          final raw = await res.stream.bytesToString();
+          var msg = raw;
+          try {
+            msg = jsonDecode(raw)['error']?['message'] ?? raw;
+          } catch (_) {}
+          if (firstError.isEmpty) {
+            firstError = 'Error ${res.statusCode}: $msg';
           }
+          continue; // next option
+        }
 
-          var buffer = '';
-          await for (final chunk in res.stream
-              .transform(utf8.decoder)
-              .timeout(const Duration(seconds: 45))) {
-            buffer += chunk;
-            int nl;
-            while ((nl = buffer.indexOf('\n')) >= 0) {
-              final line = buffer.substring(0, nl).trim();
-              buffer = buffer.substring(nl + 1);
-              if (!line.startsWith('data:')) continue;
-              final js = line.substring(5).trim();
-              if (js.isEmpty) continue;
-              final data = jsonDecode(js);
-              final cands = data['candidates'];
-              if (cands is List && cands.isNotEmpty) {
-                final parts = cands[0]['content']?['parts'];
-                if (parts is List) {
-                  for (final p in parts) {
-                    final t = p['text'];
-                    if (t is String) {
-                      full += t;
-                      onText(full);
-                    }
+        var buffer = '';
+        await for (final chunk in res.stream
+            .transform(utf8.decoder)
+            .timeout(const Duration(seconds: 20))) {
+          buffer += chunk;
+          int nl;
+          while ((nl = buffer.indexOf('\n')) >= 0) {
+            final line = buffer.substring(0, nl).trim();
+            buffer = buffer.substring(nl + 1);
+            if (!line.startsWith('data:')) continue;
+            final js = line.substring(5).trim();
+            if (js.isEmpty) continue;
+            final data = jsonDecode(js);
+            final cands = data['candidates'];
+            if (cands is List && cands.isNotEmpty) {
+              final parts = cands[0]['content']?['parts'];
+              if (parts is List) {
+                for (final p in parts) {
+                  final t = p['text'];
+                  if (t is String) {
+                    firstMs ??= sw.elapsedMilliseconds;
+                    full += t;
+                    onText(full);
                   }
                 }
               }
             }
           }
-          if (full.trim().isNotEmpty) return Reply(full.trim(), false);
-          if (firstError.isEmpty) {
-            firstError =
-                'The AI did not return an answer (it may have been blocked). Try rephrasing.';
-          }
-          break;
-        } catch (e) {
-          // Connection dropped after some text: keep what we already have
-          if (full.trim().isNotEmpty) return Reply(full.trim(), false);
-          if (firstError.isEmpty) firstError = 'Error: $e';
-          break;
-        } finally {
-          client.close();
+        }
+        if (full.trim().isNotEmpty) return Reply(full.trim(), false, info(c));
+        if (firstError.isEmpty) {
+          firstError =
+              'The AI did not return an answer (it may have been blocked). Try rephrasing.';
+        }
+      } catch (e) {
+        // Drop the stuck connection and open a fresh one
+        _client.close();
+        _client = http.Client();
+        // Connection dropped after some text: keep what we already have
+        if (full.trim().isNotEmpty) return Reply(full.trim(), false, info(c));
+        if (firstError.isEmpty) {
+          firstError = e is TimeoutException
+              ? 'Google is busy right now (no answer in time). Please try again.'
+              : 'Error: $e';
         }
       }
     }
@@ -516,6 +618,16 @@ class _ChatScreenState extends State<ChatScreen> {
                       : Icons.volume_up_outlined,
                   playing ? 'Stop' : 'Listen',
                   () => _togglePlay(m)),
+              if (m.info != null)
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Text(m.info!,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            const TextStyle(fontSize: 11, color: Colors.grey)),
+                  ),
+                ),
             ],
           ),
       ],

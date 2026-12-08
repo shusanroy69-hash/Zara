@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+
+import 'chat_store.dart';
 
 // Each request tries these in order if Google is busy or a feature fails.
 // search = use Google Search, fast = low thinking (quicker first words)
@@ -28,10 +31,12 @@ const systemPrompt =
     'questions, math, writing, translation, summaries, advice, coding and news. '
     'The user may write in English, Hindi or Bengali. '
     'Always reply in the same language and script the user used. '
-    'Your replies are shown on a phone and read aloud, so use plain text only: '
+    'Your replies are shown on a phone and can be read aloud, so use plain text only: '
     'no markdown, no asterisks, no # headings, no tables. '
     'Use simple numbered lines for steps. '
     'Answer directly, without long introductions. '
+    'For math problems, solve step by step and verify the answer by '
+    'substituting it back before replying. '
     'Be concise by default, but give full detail when the user asks for it, '
     'for example step by step math, long writing or code.';
 
@@ -45,17 +50,6 @@ class MyApp extends StatelessWidget {
         theme: ThemeData(colorSchemeSeed: Colors.blueGrey, useMaterial3: true),
         home: const ChatScreen(),
       );
-}
-
-class Msg {
-  String text;
-  final bool mine;
-  final bool isError;
-  Msg(this.text, this.mine, {this.isError = false});
-
-  Map<String, dynamic> toJson() => {'t': text, 'm': mine, 'e': isError};
-  factory Msg.fromJson(Map<String, dynamic> j) =>
-      Msg(j['t'], j['m'], isError: j['e'] ?? false);
 }
 
 class Reply {
@@ -115,7 +109,9 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  final List<Msg> _msgs = [];
+  // The app always opens with a new, empty chat
+  Chat _chat = Chat(id: ChatStore.newId());
+  List<Chat> _chats = []; // saved chats shown in the history drawer
   final _ctrl = TextEditingController();
   final _scroll = ScrollController();
   final _speech = SpeechToText();
@@ -124,45 +120,73 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _listening = false;
   bool _loading = false;
   Msg? _bot; // the reply that is being written right now
+  Msg? _speaking; // the reply that is being read aloud right now
   // Language used for the microphone (speech to text)
   String _micLocale = 'hi_IN';
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _tts.setCompletionHandler(() {
+      if (mounted && _speaking != null) setState(() => _speaking = null);
+    });
+    _tts.setErrorHandler((_) {
+      if (mounted && _speaking != null) setState(() => _speaking = null);
+    });
+    SharedPreferences.getInstance().then((p) {
+      _micLocale = p.getString('mic_locale') ?? _micLocale;
+      if (mounted) setState(() {});
+    });
   }
 
-  // ---------- saved chat ----------
-  Future<void> _load() async {
-    final p = await SharedPreferences.getInstance();
-    final saved = p.getString('chat');
-    if (saved != null) {
-      try {
-        for (final e in jsonDecode(saved) as List) {
-          _msgs.add(Msg.fromJson(e));
-        }
-      } catch (_) {}
-    }
-    _micLocale = p.getString('mic_locale') ?? _micLocale;
-    if (mounted) {
-      setState(() {});
-      _scrollDown();
-    }
+  // ---------- chats ----------
+  Future<void> _refreshChats() async {
+    final l = await ChatStore.loadAll();
+    if (mounted) setState(() => _chats = l);
   }
 
-  Future<void> _saveChat() async {
-    final p = await SharedPreferences.getInstance();
-    final recent =
-        _msgs.length > 100 ? _msgs.sublist(_msgs.length - 100) : _msgs;
-    await p.setString(
-        'chat', jsonEncode(recent.map((m) => m.toJson()).toList()));
-  }
+  void _busyNote() => ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Please wait for the reply to finish.')));
 
   Future<void> _newChat() async {
-    await _tts.stop();
-    setState(() => _msgs.clear());
-    _saveChat();
+    if (_loading) return _busyNote();
+    await _stopSpeaking();
+    setState(() => _chat = Chat(id: ChatStore.newId()));
+  }
+
+  Future<void> _openChat(Chat c) async {
+    if (_loading) return _busyNote();
+    Navigator.pop(context); // close the drawer
+    if (c.id == _chat.id) return;
+    await _stopSpeaking();
+    setState(() => _chat = c);
+    _scrollDown(jump: true);
+  }
+
+  Future<void> _deleteChat(Chat c) async {
+    if (_loading && c.id == _chat.id) return _busyNote();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this chat?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ChatStore.delete(c.id);
+    if (!mounted) return;
+    if (c.id == _chat.id) {
+      await _stopSpeaking();
+      setState(() => _chat = Chat(id: ChatStore.newId()));
+    }
+    _refreshChats();
   }
 
   void _scrollDown({bool jump = false}) {
@@ -179,7 +203,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // ---------- voice ----------
-  // Pick the voice language from the script of the reply
+  // Pick the voice language from the script of the text
   String _ttsLang(String t) {
     if (RegExp(r'[\u0980-\u09FF]').hasMatch(t)) return 'bn-IN';
     if (RegExp(r'[\u0900-\u097F]').hasMatch(t)) return 'hi-IN';
@@ -187,6 +211,31 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   String _speakable(String t) => t.replaceAll(RegExp(r'[*#`_]'), '');
+
+  Future<void> _stopSpeaking() async {
+    await _tts.stop();
+    if (mounted && _speaking != null) setState(() => _speaking = null);
+  }
+
+  // Play button under a reply: reads it aloud, press again to stop
+  Future<void> _togglePlay(Msg m) async {
+    if (identical(_speaking, m)) {
+      await _stopSpeaking();
+      return;
+    }
+    await _stopSpeaking();
+    setState(() => _speaking = m);
+    await _tts.setLanguage(_ttsLang(m.text));
+    await _tts.speak(_speakable(m.text));
+  }
+
+  Future<void> _copy(Msg m) async {
+    await Clipboard.setData(ClipboardData(text: m.text));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Copied'), duration: Duration(seconds: 1)));
+    }
+  }
 
   Future<void> _initSpeech() async {
     _speechReady = await _speech.initialize(
@@ -210,7 +259,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _send();
       return;
     }
-    await _tts.stop();
+    await _stopSpeaking();
     if (!_speechReady) await _initSpeech();
     if (!_speechReady) {
       if (mounted) {
@@ -235,20 +284,24 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _ctrl.text.trim();
     if (text.isEmpty || _loading) return;
     _ctrl.clear();
-    await _tts.stop();
+    await _stopSpeaking();
+    final chat = _chat;
+    if (chat.title == kNewChatTitle) {
+      chat.title = text.length > 40 ? '${text.substring(0, 40)}...' : text;
+    }
     setState(() {
-      _msgs.add(Msg(text, true));
+      chat.msgs.add(Msg(text, true));
       _loading = true;
       _bot = null;
     });
     _scrollDown();
 
-    final r = await _askGemini((t) {
+    final r = await _askGemini(chat, (t) {
       if (!mounted) return;
       setState(() {
         if (_bot == null) {
           _bot = Msg(t, false);
-          _msgs.add(_bot!);
+          chat.msgs.add(_bot!);
         } else {
           _bot!.text = t;
         }
@@ -258,26 +311,24 @@ class _ChatScreenState extends State<ChatScreen> {
 
     setState(() {
       if (r.isError) {
-        _msgs.add(Msg(r.text, false, isError: true));
+        chat.msgs.add(Msg(r.text, false, isError: true));
       } else if (_bot != null) {
         _bot!.text = r.text;
       } else {
-        _msgs.add(Msg(r.text, false));
+        chat.msgs.add(Msg(r.text, false));
       }
       _bot = null;
       _loading = false;
     });
     _scrollDown();
-    _saveChat();
-    if (!r.isError) {
-      await _tts.setLanguage(_ttsLang(r.text));
-      _tts.speak(_speakable(r.text));
-    }
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    ChatStore.save(chat);
+    // The reply is not read aloud automatically: use the play button.
   }
 
   // Last 20 messages, without error messages, alternating user/model
-  List<Map<String, dynamic>> _history() {
-    final ok = _msgs.where((m) => !m.isError).toList();
+  List<Map<String, dynamic>> _context(Chat chat) {
+    final ok = chat.msgs.where((m) => !m.isError).toList();
     final recent = ok.length > 20 ? ok.sublist(ok.length - 20) : ok;
     final out = <Map<String, dynamic>>[];
     for (final m in recent) {
@@ -327,14 +378,14 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // Streams the answer: onText gets the text written so far
-  Future<Reply> _askGemini(void Function(String) onText) async {
+  Future<Reply> _askGemini(Chat chat, void Function(String) onText) async {
     final prefs = await SharedPreferences.getInstance();
     final key = (prefs.getString('api_key') ?? '').trim();
     if (key.isEmpty) {
       return Reply('Please add your Gemini API key in Settings first.', true);
     }
 
-    final hist = _history();
+    final hist = _context(chat);
     String firstError = '';
     for (final c in configs) {
       for (var attempt = 0; attempt < 2; attempt++) {
@@ -435,9 +486,94 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
 
+  Widget _actionButton(IconData icon, String tip, VoidCallback onTap) =>
+      IconButton(
+        icon: Icon(icon),
+        iconSize: 20,
+        color: Colors.blueGrey,
+        tooltip: tip,
+        visualDensity: VisualDensity.compact,
+        onPressed: onTap,
+      );
+
+  Widget _item(Msg m) {
+    // Copy and Play buttons appear under a finished reply
+    final showActions = !m.mine && !m.isError && !identical(m, _bot);
+    final playing = identical(_speaking, m);
+    return Column(
+      crossAxisAlignment:
+          m.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        _bubble(SelectableText(m.text), mine: m.mine, error: m.isError),
+        if (showActions)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _actionButton(Icons.copy_outlined, 'Copy', () => _copy(m)),
+              _actionButton(
+                  playing
+                      ? Icons.stop_circle_outlined
+                      : Icons.volume_up_outlined,
+                  playing ? 'Stop' : 'Listen',
+                  () => _togglePlay(m)),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _drawer() => Drawer(
+        child: SafeArea(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.add),
+                title: const Text('New chat'),
+                onTap: () {
+                  if (_loading) return _busyNote();
+                  Navigator.pop(context);
+                  _newChat();
+                },
+              ),
+              const Divider(height: 1),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Chat history',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
+              Expanded(
+                child: _chats.isEmpty
+                    ? const Center(child: Text('No chats yet'))
+                    : ListView(
+                        children: _chats.map((c) {
+                          final d =
+                              DateTime.fromMillisecondsSinceEpoch(c.updated);
+                          return ListTile(
+                            selected: c.id == _chat.id,
+                            title: Text(c.title,
+                                maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text('${d.day}/${d.month}/${d.year}'),
+                            onTap: () => _openChat(c),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => _deleteChat(c),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final typing = _loading && _bot == null;
+    final msgs = _chat.msgs;
     return Scaffold(
       appBar: AppBar(
         title: const Text('My Agent'),
@@ -469,22 +605,29 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
+      drawer: _drawer(),
+      onDrawerChanged: (open) {
+        if (open) _refreshChats();
+      },
       body: Column(
         children: [
           Expanded(
-            child: ListView.builder(
-              controller: _scroll,
-              padding: const EdgeInsets.all(12),
-              itemCount: _msgs.length + (typing ? 1 : 0),
-              itemBuilder: (_, i) {
-                if (i == _msgs.length) {
-                  return _bubble(const TypingDots(), mine: false);
-                }
-                final m = _msgs[i];
-                return _bubble(SelectableText(m.text),
-                    mine: m.mine, error: m.isError);
-              },
-            ),
+            child: msgs.isEmpty && !_loading
+                ? const Center(
+                    child: Text('How can I help you today?',
+                        style: TextStyle(fontSize: 18, color: Colors.blueGrey)),
+                  )
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: msgs.length + (typing ? 1 : 0),
+                    itemBuilder: (_, i) {
+                      if (i == msgs.length) {
+                        return _bubble(const TypingDots(), mine: false);
+                      }
+                      return _item(msgs[i]);
+                    },
+                  ),
           ),
           SafeArea(
             child: Padding(

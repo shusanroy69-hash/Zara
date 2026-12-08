@@ -7,11 +7,13 @@ class Msg {
   String text;
   final bool mine;
   final bool isError;
-  Msg(this.text, this.mine, {this.isError = false});
+  String? info; // small caption under a reply: model and speed
+  Msg(this.text, this.mine, {this.isError = false, this.info});
 
-  Map<String, dynamic> toJson() => {'t': text, 'm': mine, 'e': isError};
+  Map<String, dynamic> toJson() =>
+      {'t': text, 'm': mine, 'e': isError, 'i': info};
   factory Msg.fromJson(Map<String, dynamic> j) =>
-      Msg(j['t'], j['m'], isError: j['e'] ?? false);
+      Msg(j['t'], j['m'], isError: j['e'] ?? false, info: j['i']);
 }
 
 class Chat {

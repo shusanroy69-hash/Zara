@@ -24,6 +24,11 @@ jobs:
       - name: Create Android scaffolding
         run: flutter create --platforms=android --project-name my_agent .
 
+      # ऐप का नाम फ़ोन में "SR Agent" दिखेगा
+      - name: Set app name
+        run: |
+          sed -i 's|android:label="[^"]*"|android:label="SR Agent"|' android/app/src/main/AndroidManifest.xml
+
       # इंटरनेट और माइक की परमिशन अपने आप जुड़ जाएँगी
       - name: Add permissions
         run: |

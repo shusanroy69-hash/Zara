@@ -1,3 +1,4 @@
+
 name: Build APK
 
 on:
@@ -20,25 +21,42 @@ jobs:
         with:
           channel: stable
 
-      # android फ़ोल्डर अपने आप बन जाएगा, हाथ से कुछ नहीं बनाना
+      # Create Android project files
       - name: Create Android scaffolding
         run: flutter create --platforms=android --project-name my_agent .
 
-      # ऐप का नाम फ़ोन में "SR Agent" दिखेगा
+      # Set app name to Your Zara
       - name: Set app name
         run: |
-          sed -i 's|android:label="[^"]*"|android:label="SR Agent"|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|android:label="[^"]*"|android:label="Your Zara"|' android/app/src/main/AndroidManifest.xml
 
-      # इंटरनेट और माइक की परमिशन अपने आप जुड़ जाएँगी
+      # Add internet, microphone and speech service permissions
       - name: Add permissions
         run: |
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
 
-      - run: flutter pub get
+      # Generate app icon from logo.png
+      - name: Make app icon
+        run: |
+          if [ -f logo.png ]; then
+            flutter pub add --dev flutter_launcher_icons
+            printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "logo.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "logo.png"\n' > flutter_launcher_icons.yaml
+            dart run flutter_launcher_icons
+          else
+            echo "ERROR: logo.png not found"
+            exit 1
+          fi
 
-      - run: flutter build apk --release
+      # Install dependencies
+      - name: Get dependencies
+        run: flutter pub get
 
+      # Build release APK
+      - name: Build release APK
+        run: flutter build apk --release
+
+      # Upload APK
       - uses: actions/upload-artifact@v4
         with:
-          name: app-apk
+          name: your-zara-apk
           path: build/app/outputs/flutter-apk/app-release.apk

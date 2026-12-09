@@ -21,21 +21,47 @@ jobs:
         with:
           channel: stable
 
-      # Create Android project files
       - name: Create Android scaffolding
         run: flutter create --platforms=android --project-name my_agent .
 
-      # Set app name to Your Zara
       - name: Set app name
         run: |
           sed -i 's|android:label="[^"]*"|android:label="Your Zara"|' android/app/src/main/AndroidManifest.xml
 
-      # Add internet, microphone and speech service permissions
       - name: Add permissions
         run: |
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
 
-      # Generate app icon from logo.png
+      - name: Configure Google Login Deep Link
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          content = path.read_text()
+
+          if "io.srehub.yourzara" not in content:
+              pattern = r'(<activity\b(?=[^>]*android:name="[^"]*MainActivity")[^>]*>)([\s\S]*?)(</activity>)'
+              deep_link = '''
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="io.srehub.yourzara" android:host="login-callback" />
+                      </intent-filter>
+              '''
+              updated, count = re.subn(
+                  pattern,
+                  lambda m: m.group(1) + m.group(2) + deep_link + m.group(3),
+                  content,
+                  count=1
+              )
+              if count != 1:
+                  raise SystemExit("ERROR: MainActivity not found in AndroidManifest.xml")
+              path.write_text(updated)
+          PY
+
       - name: Make app icon
         run: |
           if [ -f logo.png ]; then
@@ -47,15 +73,12 @@ jobs:
             exit 1
           fi
 
-      # Install dependencies
       - name: Get dependencies
         run: flutter pub get
 
-      # Build release APK
       - name: Build release APK
         run: flutter build apk --release
 
-      # Upload APK
       - uses: actions/upload-artifact@v4
         with:
           name: your-zara-apk

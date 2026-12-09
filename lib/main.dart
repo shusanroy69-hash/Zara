@@ -9,76 +9,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 
 import 'chat_store.dart';
 import 'glass_ui.dart';
-import 'news_service.dart';
-
-// One way of asking Gemini. wait = seconds to wait for the answer to start,
-// then we quickly move on to the next option instead of making you wait.
-class Cfg {
-  final String model;
-  final bool search; // use Google Search
-  final bool fast; // low thinking
-  final int wait;
-  final bool code; // let the AI run code for exact math
-  const Cfg(this.model, this.search, this.fast, this.wait, {this.code = false});
-}
-
-// Other fresh facts (prices, scores, weather, "who is")
-bool _needsSearch(String t) =>
-    RegExp(r'\b(latest|weather|price|score|stock|stocks|results?|who is|who are|who won)\b',
-            caseSensitive: false)
-        .hasMatch(t) ||
-    RegExp('मौसम|भाव|कीमत|আবহাওয়া|দাম|স্কোর').hasMatch(t);
-
-// Hard math: big numbers or algebra/calculus words. The AI runs real code for these.
-bool _needsCalc(String t) =>
-    RegExp(r'\d{5,}').hasMatch(t) ||
-    RegExp(r'\b(solve|integral|integrate|derivative|differentiate|equation|determinant|matrix|factorize|factorise|prime factors?|limit|simplify|compound interest|probability|permutations?|combinations?)\b',
-            caseSensitive: false)
-        .hasMatch(t) ||
-    RegExp('समीकरण|हल करो|इंटीग्रल|गुणनखंड').hasMatch(t);
-
-// Short, casual messages (like "hii") go to the fastest model
-bool _isSimple(String t) =>
-    t.length <= 40 &&
-    !RegExp(r'[0-9=+*/^%]').hasMatch(t) &&
-    !RegExp(r'\b(solve|calculate|integral|derivative|equation|limit|prove|code|program|essay|letter|email)\b',
-            caseSensitive: false)
-        .hasMatch(t);
-
-List<Cfg> _plan(String text) {
-  final news = isNews(text);
-  final search = !news && _needsSearch(text);
-  final calc = !news && !search && _needsCalc(text);
-  final simple = !news && !search && !calc && _isSimple(text);
-  final lite = news || simple;
-  return [
-    // Google Search is free only on Gemini 2.5 models (not on Gemini 3.x)
-    if (search) const Cfg('gemini-2.5-flash', true, false, 10),
-    if (calc) const Cfg('gemini-flash-latest', false, true, 15, code: true),
-    if (lite) const Cfg('gemini-flash-lite-latest', false, true, 5),
-    const Cfg('gemini-flash-latest', false, true, 8),
-    if (!lite) const Cfg('gemini-flash-lite-latest', false, true, 5),
-    const Cfg('gemini-flash-latest', false, false, 15),
-  ];
-}
-
-const systemPrompt =
-    'Your name is SR Agent. You are a smart, friendly personal AI assistant inside a mobile app, '
-    'similar to ChatGPT, Gemini or Claude. Help with any everyday topic: '
-    'questions, math, writing, translation, summaries, advice, coding and news. '
-    'The user may write in English, Hindi or Bengali. '
-    'Always reply in the same language and script the user used. '
-    'Your replies are shown on a phone and can be read aloud, so use plain text only: '
-    'no markdown, no asterisks, no # headings, no tables. '
-    'Use simple numbered lines for steps. '
-    'Answer directly, without long introductions. '
-    'Accuracy matters more than sounding confident: if you are not sure about a fact, say so. '
-    'Never invent names, numbers, dates, links or quotes. '
-    'If a question needs live or very recent data that you were not given, say you do not have it. '
-    'For math problems, solve step by step and verify the answer by '
-    'substituting it back before replying. '
-    'Be concise by default, but give full detail when the user asks for it, '
-    'for example step by step math, long writing or code.';
+import 'config.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -168,9 +99,11 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     // Open the connection to Google early, so the first message is faster
-    _client
-        .get(Uri.parse('https://generativelanguage.googleapis.com/'))
-        .catchError((_) => http.Response('', 0));
+    if (!backendUrl.startsWith('PASTE')) {
+      _client
+          .get(Uri.parse(backendUrl))
+          .catchError((_) => http.Response('', 0));
+    }
     _tts.setCompletionHandler(() {
       if (mounted && _speaking != null) setState(() => _speaking = null);
     });
@@ -412,7 +345,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _scrollDown();
 
-    final r = await _askGemini(chat, text, (t) {
+    final r = await _askBackend(chat, (t) {
       if (!mounted) return;
       setState(() {
         if (_bot == null) {
@@ -443,167 +376,91 @@ class _ChatScreenState extends State<ChatScreen> {
     // The reply is not read aloud automatically: use the play button.
   }
 
-  // Last 20 messages, without error messages, alternating user/model
-  List<Map<String, dynamic>> _context(Chat chat) {
+  // Asks our own backend. It holds the keys, searches the web and picks the best AI.
+  Future<Reply> _askBackend(Chat chat, void Function(String) onText) async {
+    if (backendUrl.startsWith('PASTE')) {
+      return Reply(
+          'The backend is not connected yet. Add its address in lib/config.dart.',
+          true);
+    }
+    final sw = Stopwatch()..start();
+    final now = DateTime.now();
     final ok = chat.msgs.where((m) => !m.isError).toList();
     final recent = ok.length > 20 ? ok.sublist(ok.length - 20) : ok;
-    final out = <Map<String, dynamic>>[];
-    for (final m in recent) {
-      final role = m.mine ? 'user' : 'model';
-      if (out.isNotEmpty && out.last['role'] == role) {
-        out.last['parts'][0]['text'] += '\n${m.text}';
-      } else {
-        out.add({
-          'role': role,
-          'parts': [
-            {'text': m.text}
-          ]
-        });
-      }
-    }
-    while (out.isNotEmpty && out.first['role'] != 'user') {
-      out.removeAt(0);
-    }
-    return out;
-  }
-
-  String _buildBody(Cfg c, List<Map<String, dynamic>> hist, String extra) {
-    // The AI has no clock, so we tell it the current date and time
-    final now = DateTime.now();
-    var prompt = '$systemPrompt '
-        'Current local date and time of the user: $now '
-        '(${now.timeZoneName}, UTC offset ${now.timeZoneOffset}).';
-    if (c.search) {
-      prompt += ' For recent facts, use Google Search.';
-    }
-    if (c.code) {
-      prompt += ' For exact calculations, write and run code, then explain the result in plain text.';
-    }
-    if (extra.isNotEmpty) prompt += ' $extra';
-    return jsonEncode({
-      'systemInstruction': {
-        'parts': [
-          {'text': prompt}
-        ]
-      },
-      if (c.search)
-        'tools': [
-          {'google_search': {}}
-        ]
-      else if (c.code)
-        'tools': [
-          {'code_execution': {}}
-        ],
-      if (c.fast)
-        'generationConfig': {
-          'thinkingConfig': {'thinkingLevel': 'low'}
-        },
-      'contents': hist,
+    final body = jsonEncode({
+      'messages': [
+        for (final m in recent) {'role': m.mine ? 'user' : 'assistant', 'text': m.text}
+      ],
+      'now': now.toIso8601String(),
+      'tz': now.timeZoneName,
     });
-  }
 
-  // Streams the answer: onText gets the text written so far
-  Future<Reply> _askGemini(
-      Chat chat, String userText, void Function(String) onText) async {
-    final prefs = await SharedPreferences.getInstance();
-    final key = (prefs.getString('api_key') ?? '').trim();
-    if (key.isEmpty) {
-      return Reply('Please add your Gemini API key in Settings first.', true);
-    }
-
-    final hist = _context(chat);
-    final sw = Stopwatch()..start();
-    // For news questions: today's headlines (last 24 hours), free
-    final extra =
-        isNews(userText) ? await headlinesContext(_client, userText) : '';
-    int? firstMs;
-    var tries = 0;
-    String firstError = '';
-
-    // Small caption under the reply: which model, and how fast
-    String info(Cfg c) {
-      final name =
-          c.model.replaceFirst('gemini-', '').replaceFirst('-latest', '');
-      final first =
-          ((firstMs ?? sw.elapsedMilliseconds) / 1000).toStringAsFixed(1);
-      final total = (sw.elapsedMilliseconds / 1000).toStringAsFixed(1);
-      final tags = '${c.search ? '+search' : ''}${c.code ? '+calc' : ''}';
-      return '$name$tags · first ${first}s · total ${total}s${tries > 1 ? ' · try $tries' : ''}${extra.startsWith('Latest') ? ' · news' : ''}';
-    }
-
-    for (final c in _plan(userText)) {
-      tries++;
+    var lastError = '';
+    for (var attempt = 0; attempt < 2; attempt++) {
       var full = '';
+      int? firstMs;
+      var model = 'ai';
+      var web = false;
+
+      String info() {
+        final first =
+            ((firstMs ?? sw.elapsedMilliseconds) / 1000).toStringAsFixed(1);
+        final total = (sw.elapsedMilliseconds / 1000).toStringAsFixed(1);
+        return '$model${web ? ' · web' : ''} · first ${first}s · total ${total}s${attempt > 0 ? ' · try 2' : ''}';
+      }
+
       try {
-        final req = http.Request(
-            'POST',
-            Uri.parse(
-                'https://generativelanguage.googleapis.com/v1beta/models/${c.model}:streamGenerateContent?alt=sse&key=$key'));
+        final req = http.Request('POST', Uri.parse('$backendUrl/chat'));
         req.headers['Content-Type'] = 'application/json';
-        req.body = _buildBody(c, hist, extra);
-        // If Google does not start answering in time, try the next option
-        final res = await _client.send(req).timeout(Duration(seconds: c.wait));
+        req.headers['x-app-token'] = appToken;
+        req.body = body;
+        final res =
+            await _client.send(req).timeout(const Duration(seconds: 45));
 
         if (res.statusCode != 200) {
           final raw = await res.stream.bytesToString();
           var msg = raw;
           try {
-            msg = jsonDecode(raw)['error']?['message'] ?? raw;
+            msg = jsonDecode(raw)['error'] ?? raw;
           } catch (_) {}
-          if (firstError.isEmpty) {
-            firstError = 'Error ${res.statusCode}: $msg';
+          if (res.statusCode == 401) {
+            return Reply(
+                'The app token does not match the backend. Check lib/config.dart and the APP_TOKEN secret.',
+                true);
           }
-          continue; // next option
+          lastError = 'Error ${res.statusCode}: $msg';
+          if (res.statusCode == 502 || res.statusCode == 503) {
+            await Future.delayed(const Duration(seconds: 1));
+            continue; // try once more
+          }
+          return Reply(lastError, true);
         }
 
-        var buffer = '';
+        model = res.headers['x-model'] ?? 'ai';
+        web = (res.headers['x-search'] ?? 'none') != 'none';
+
         await for (final chunk in res.stream
             .transform(utf8.decoder)
-            .timeout(const Duration(seconds: 25))) {
-          buffer += chunk;
-          int nl;
-          while ((nl = buffer.indexOf('\n')) >= 0) {
-            final line = buffer.substring(0, nl).trim();
-            buffer = buffer.substring(nl + 1);
-            if (!line.startsWith('data:')) continue;
-            final js = line.substring(5).trim();
-            if (js.isEmpty) continue;
-            final data = jsonDecode(js);
-            final cands = data['candidates'];
-            if (cands is List && cands.isNotEmpty) {
-              final parts = cands[0]['content']?['parts'];
-              if (parts is List) {
-                for (final p in parts) {
-                  final t = p['text'];
-                  if (t is String) {
-                    firstMs ??= sw.elapsedMilliseconds;
-                    full += t;
-                    onText(full);
-                  }
-                }
-              }
-            }
-          }
+            .timeout(const Duration(seconds: 30))) {
+          if (chunk.isEmpty) continue;
+          firstMs ??= sw.elapsedMilliseconds;
+          full += chunk;
+          onText(full);
         }
-        if (full.trim().isNotEmpty) return Reply(full.trim(), false, info(c));
-        if (firstError.isEmpty) {
-          firstError =
-              'The AI did not return an answer (it may have been blocked). Try rephrasing.';
-        }
+        if (full.trim().isNotEmpty) return Reply(full.trim(), false, info());
+        lastError = 'The AI did not return an answer. Please try again.';
       } catch (e) {
         // Drop the stuck connection and open a fresh one
         _client.close();
         _client = http.Client();
         // Connection dropped after some text: keep what we already have
-        if (full.trim().isNotEmpty) return Reply(full.trim(), false, info(c));
-        if (firstError.isEmpty) {
-          firstError = e is TimeoutException
-              ? 'Google is busy right now (no answer in time). Please try again.'
-              : 'Error: $e';
-        }
+        if (full.trim().isNotEmpty) return Reply(full.trim(), false, info());
+        lastError = e is TimeoutException
+            ? 'The backend is taking too long. Please try again.'
+            : 'Network error. Check your internet and try again.';
       }
     }
-    return Reply(firstError, true);
+    return Reply(lastError, true);
   }
 
   // ---------- screen ----------
@@ -732,9 +589,13 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Icon(Icons.auto_awesome_rounded, size: 34, color: fg),
           ),
           const SizedBox(height: 16),
+          Text("Hi, I'm Zara",
+              style: TextStyle(
+                  fontSize: 22, fontWeight: FontWeight.w800, color: fg)),
+          const SizedBox(height: 4),
           Text('How can I help you today?',
               style: TextStyle(
-                  fontSize: 19, fontWeight: FontWeight.w600, color: fg)),
+                  fontSize: 16, fontWeight: FontWeight.w500, color: fg.withAlpha(190))),
         ],
       ),
     );
@@ -960,7 +821,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final _keyCtrl = TextEditingController();
+  String _status = '';
   final apps = const {
     'Gmail': Icons.mail_outline_rounded,
     'WhatsApp': Icons.chat_bubble_outline_rounded,
@@ -970,21 +831,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
     'Gallery': Icons.photo_library_outlined,
   };
 
-  @override
-  void initState() {
-    super.initState();
-    SharedPreferences.getInstance()
-        .then((p) => _keyCtrl.text = p.getString('api_key') ?? '');
-  }
-
-  Future<void> _save() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('api_key', _keyCtrl.text.trim());
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('API key saved successfully'),
-          behavior: SnackBarBehavior.floating));
+  // Checks that the backend is alive and that the token matches
+  Future<void> _test() async {
+    if (backendUrl.startsWith('PASTE')) {
+      setState(() => _status = 'The backend address is not set yet (lib/config.dart).');
+      return;
     }
+    setState(() => _status = 'Testing...');
+    var result = '';
+    try {
+      final r = await http
+          .get(Uri.parse('$backendUrl/health'),
+              headers: {'x-app-token': appToken})
+          .timeout(const Duration(seconds: 12));
+      if (r.statusCode == 401) {
+        result = 'Connected, but the app token is wrong.';
+      } else if (r.statusCode == 200) {
+        final j = jsonDecode(r.body);
+        result = 'Connected\n'
+            'Gemini: ${j['gemini'] == true ? 'ready' : 'key missing'}\n'
+            'Groq backup: ${j['groq'] == true ? 'ready' : 'not added'}\n'
+            'Web search: ${j['search'] == 'tavily' ? 'ready' : 'basic only'}';
+      } else {
+        result = 'Error ${r.statusCode}';
+      }
+    } catch (_) {
+      result = 'Could not reach the backend. Check the address in lib/config.dart.';
+    }
+    if (mounted) setState(() => _status = result);
   }
 
   @override
@@ -1031,28 +905,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Gemini API key',
+                      Text('Zara backend',
                           style: TextStyle(
                               fontWeight: FontWeight.w700, color: fg)),
-                      const SizedBox(height: 10),
-                      GlassBox(
-                        radius: 16,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: TextField(
-                          controller: _keyCtrl,
-                          obscureText: true,
-                          style: TextStyle(color: fg),
-                          cursorColor: fg,
-                          decoration: InputDecoration(
-                            hintText: 'Paste your key here',
-                            hintStyle: TextStyle(color: fg.withAlpha(130)),
-                            border: InputBorder.none,
-                          ),
-                        ),
-                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                          'Your AI keys are kept safely on the backend, not in this app.',
+                          style:
+                              TextStyle(fontSize: 13, color: fg.withAlpha(170))),
                       const SizedBox(height: 14),
                       Pop(
-                        onTap: _save,
+                        onTap: _test,
                         child: Container(
                           height: 46,
                           alignment: Alignment.center,
@@ -1063,13 +926,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               Color(0xFF8E5CFF)
                             ]),
                           ),
-                          child: const Text('Save',
+                          child: const Text('Test connection',
                               style: TextStyle(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w700,
                                   fontSize: 16)),
                         ),
                       ),
+                      if (_status.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(_status,
+                            style: TextStyle(fontSize: 14, color: fg)),
+                      ],
                     ],
                   ),
                 ),

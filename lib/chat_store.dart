@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 const kNewChatTitle = 'New chat';
 
@@ -7,13 +8,28 @@ class Msg {
   String text;
   final bool mine;
   final bool isError;
+  final bool isNotice;
+  bool isPinned;
   String? info; // small caption under a reply: model and speed
-  Msg(this.text, this.mine, {this.isError = false, this.info});
+  Msg(this.text, this.mine,
+      {this.isError = false, this.isNotice = false, this.isPinned = false, this.info});
 
-  Map<String, dynamic> toJson() =>
-      {'t': text, 'm': mine, 'e': isError, 'i': info};
-  factory Msg.fromJson(Map<String, dynamic> j) =>
-      Msg(j['t'], j['m'], isError: j['e'] ?? false, info: j['i']);
+  Map<String, dynamic> toJson() => {
+        't': text,
+        'm': mine,
+        'e': isError,
+        'n': isNotice,
+        'p': isPinned,
+        'i': info,
+      };
+  factory Msg.fromJson(Map<String, dynamic> j) => Msg(
+        j['t'] ?? '',
+        j['m'] ?? false,
+        isError: j['e'] ?? false,
+        isNotice: j['n'] ?? false,
+        isPinned: j['p'] ?? false,
+        info: j['i'],
+      );
 }
 
 class Chat {
@@ -49,7 +65,15 @@ class Chat {
 
 // Saves all chats on the phone (up to 50 chats)
 class ChatStore {
-  static const _key = 'chats_v2';
+  // Keep local chat data separated when users switch Supabase accounts.
+  static String get _key {
+    try {
+      final userId = Supabase.instance.client.auth.currentUser?.id;
+      return 'chats_v2_${userId ?? 'local'}';
+    } catch (_) {
+      return 'chats_v2_local';
+    }
+  }
 
   static String newId() => DateTime.now().microsecondsSinceEpoch.toString();
 
@@ -84,5 +108,12 @@ class ChatStore {
     final all = await loadAll();
     all.removeWhere((c) => c.id == id);
     await _write(all);
+  }
+
+  static Future<void> clearAll() async => _write([]);
+
+  static Future<String> exportAllJson() async {
+    final all = await loadAll();
+    return jsonEncode(all.map((c) => c.toJson()).toList());
   }
 }

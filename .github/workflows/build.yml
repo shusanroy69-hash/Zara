@@ -26,7 +26,7 @@ jobs:
 
       - name: Set app name
         run: |
-          sed -i 's|android:label="[^"]*"|android:label="Your Zara"|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|android:label="[^"]*"|android:label="Zara"|' android/app/src/main/AndroidManifest.xml
 
       - name: Add permissions
         run: |
@@ -81,5 +81,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: your-zara-apk
+          name: zara-apk
           path: build/app/outputs/flutter-apk/app-release.apk

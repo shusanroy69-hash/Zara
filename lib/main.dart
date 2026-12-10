@@ -8,6 +8,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'chat_store.dart';
 import 'glass_ui.dart';
@@ -19,11 +20,31 @@ Future<void> main() async {
   final p = await SharedPreferences.getInstance();
   darkMode.value = p.getBool('dark') ?? false;
 
-  runApp(const MyApp());
+  var authReady = false;
+  var authError = '';
+  try {
+    if (supabaseUrl.startsWith('https://') &&
+        supabasePublishableKey.isNotEmpty &&
+        supabasePublishableKey != 'none') {
+      await Supabase.initialize(
+        url: supabaseUrl,
+        anonKey: supabasePublishableKey,
+      );
+      authReady = true;
+    } else {
+      authError = 'Supabase URL or Publishable Key is not configured in lib/config.dart.';
+    }
+  } catch (e) {
+    authError = 'Supabase could not initialize. Check lib/config.dart and the project settings.';
+  }
+
+  runApp(MyApp(authReady: authReady, authError: authError));
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  final bool authReady;
+  final String authError;
+  const MyApp({super.key, required this.authReady, required this.authError});
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
@@ -55,10 +76,355 @@ class MyApp extends StatelessWidget {
               ],
             ),
           ),
-          home: const ChatScreen(),
+          home: authReady ? const AuthGate() : SetupRequiredScreen(message: authError),
         ),
       );
 }
+
+
+// ======================================================
+// AUTHENTICATION GATE / LOGIN
+// ======================================================
+
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final client = Supabase.instance.client;
+    return StreamBuilder<AuthState>(
+      stream: client.auth.onAuthStateChange,
+      builder: (context, snapshot) {
+        final session = snapshot.data?.session ?? client.auth.currentSession;
+        if (session == null) return const AuthScreen();
+
+        final metadata = session.user.userMetadata ?? {};
+        final name = (metadata['full_name'] ?? '').toString().trim();
+        final skipped = metadata['profile_setup_skipped'] == true;
+        if (name.isEmpty && !skipped) return const ProfileSetupScreen();
+
+        return const ChatScreen();
+      },
+    );
+  }
+}
+
+class AuthScreen extends StatefulWidget {
+  const AuthScreen({super.key});
+
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  final _email = TextEditingController();
+  final _otp = TextEditingController();
+  bool _codeSent = false;
+  bool _busy = false;
+  String _message = '';
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _otp.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendCode() async {
+    final email = _email.text.trim();
+    if (!email.contains('@') || email.length < 5) {
+      setState(() => _message = 'Enter a valid email address.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _message = 'Sending verification code...';
+    });
+    try {
+      await Supabase.instance.client.auth.signInWithOtp(
+        email: email,
+        shouldCreateUser: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _codeSent = true;
+        _message = 'A verification code has been sent to your email.';
+      });
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Could not send the code. Please try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _verifyCode() async {
+    final email = _email.text.trim();
+    final token = _otp.text.trim();
+    if (token.isEmpty) {
+      setState(() => _message = 'Enter the verification code from your email.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _message = 'Verifying...';
+    });
+    try {
+      await Supabase.instance.client.auth.verifyOTP(
+        email: email,
+        token: token,
+        type: OtpType.email,
+      );
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Verification failed. Check the code and try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _google() async {
+    setState(() {
+      _busy = true;
+      _message = 'Opening Google sign-in...';
+    });
+    try {
+      await Supabase.instance.client.auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: 'io.srehub.yourzara://login-callback/',
+      );
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Google sign-in could not start. Check OAuth configuration.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = fgOf(context);
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(22),
+            child: Glass(
+              radius: 30,
+              blur: 24,
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Icon(Icons.auto_awesome_rounded, size: 48, color: fg),
+                  const SizedBox(height: 10),
+                  Text('Zara', textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: fg)),
+                  const SizedBox(height: 5),
+                  Text('Sign in to continue', textAlign: TextAlign.center,
+                      style: TextStyle(color: fg.withAlpha(170))),
+                  const SizedBox(height: 22),
+                  _AuthField(controller: _email, label: 'Email address',
+                      keyboardType: TextInputType.emailAddress),
+                  if (_codeSent) ...[
+                    const SizedBox(height: 10),
+                    _AuthField(controller: _otp, label: 'Email verification code',
+                        keyboardType: TextInputType.number),
+                  ],
+                  const SizedBox(height: 14),
+                  _AuthButton(
+                    label: _codeSent ? 'Verify and continue' : 'Continue with email',
+                    busy: _busy,
+                    onTap: _codeSent ? _verifyCode : _sendCode,
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _google,
+                    icon: const Icon(Icons.g_mobiledata_rounded, size: 26),
+                    label: const Text('Continue with Google'),
+                  ),
+                  if (_codeSent)
+                    TextButton(
+                      onPressed: _busy ? null : () => setState(() {
+                        _codeSent = false;
+                        _otp.clear();
+                        _message = '';
+                      }),
+                      child: const Text('Change email'),
+                    ),
+                  if (_message.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(_message, textAlign: TextAlign.center,
+                        style: TextStyle(color: fg.withAlpha(190), fontSize: 13)),
+                  ],
+                  const SizedBox(height: 8),
+                  Text('Your account and chats are protected by Supabase authentication.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11, color: fg.withAlpha(130))),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ProfileSetupScreen extends StatefulWidget {
+  const ProfileSetupScreen({super.key});
+
+  @override
+  State<ProfileSetupScreen> createState() => _ProfileSetupScreenState();
+}
+
+class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
+  final _name = TextEditingController();
+  final _nickname = TextEditingController();
+  bool _busy = false;
+  String _error = '';
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _nickname.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save({bool skip = false}) async {
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      final data = <String, dynamic>{
+        'profile_setup_skipped': skip,
+      };
+      if (!skip) {
+        final name = _name.text.trim();
+        if (name.isEmpty) {
+          setState(() => _error = 'Enter your name or choose Skip for now.');
+          return;
+        }
+        data['full_name'] = name;
+        if (_nickname.text.trim().isNotEmpty) {
+          data['nickname'] = _nickname.text.trim();
+        }
+      }
+      await Supabase.instance.client.auth.updateUser(UserAttributes(data: data));
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not save profile details.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = fgOf(context);
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(22),
+            child: Glass(
+              radius: 28,
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('Set up your profile', style: TextStyle(fontSize: 22,
+                      fontWeight: FontWeight.w800, color: fg)),
+                  const SizedBox(height: 8),
+                  Text('This step is optional. You can skip it for now.',
+                      style: TextStyle(color: fg.withAlpha(170))),
+                  const SizedBox(height: 18),
+                  _AuthField(controller: _name, label: 'Your name'),
+                  const SizedBox(height: 10),
+                  _AuthField(controller: _nickname, label: 'Preferred nickname (optional)'),
+                  const SizedBox(height: 16),
+                  _AuthButton(label: 'Save and continue', busy: _busy,
+                      onTap: () => _save()),
+                  TextButton(
+                    onPressed: _busy ? null : () => _save(skip: true),
+                    child: const Text('Skip for now'),
+                  ),
+                  if (_error.isNotEmpty)
+                    Text(_error, style: const TextStyle(color: Colors.redAccent)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AuthField extends StatelessWidget {
+  final TextEditingController controller;
+  final String label;
+  final TextInputType? keyboardType;
+  const _AuthField({required this.controller, required this.label, this.keyboardType});
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller,
+    keyboardType: keyboardType,
+    style: TextStyle(color: fgOf(context)),
+    decoration: InputDecoration(
+      labelText: label,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+    ),
+  );
+}
+
+class _AuthButton extends StatelessWidget {
+  final String label;
+  final bool busy;
+  final VoidCallback onTap;
+  const _AuthButton({required this.label, required this.busy, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => FilledButton(
+    onPressed: busy ? null : onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: busy
+          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+          : Text(label),
+    ),
+  );
+}
+
+class SetupRequiredScreen extends StatelessWidget {
+  final String message;
+  const SetupRequiredScreen({super.key, required this.message});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
+    body: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Glass(
+          padding: const EdgeInsets.all(20),
+          child: Text('Zara setup required\n\n$message\n\nCheck lib/config.dart.',
+              textAlign: TextAlign.center, style: TextStyle(color: fgOf(context))),
+        ),
+      ),
+    ),
+  );
+}
+
 
 class Reply {
   final String text;
@@ -317,6 +683,13 @@ class _ChatScreenState extends State<ChatScreen> {
     await _tts.speak(_speakable(m.text));
   }
 
+  Future<void> _togglePin(Msg m) async {
+    setState(() => m.isPinned = !m.isPinned);
+    _chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(_chat);
+    if (mounted) _note(m.isPinned ? 'Message pinned' : 'Message unpinned');
+  }
+
   Future<void> _copy(Msg m) async {
     await Clipboard.setData(ClipboardData(text: m.text));
 
@@ -529,8 +902,22 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (!mounted) return;
 
+    final wasStopped = _stopRequested;
     setState(() {
-      if (r.isError) {
+      if (wasStopped) {
+        // Keep any partial response already streamed into the chat.
+        if (_bot != null && r.text.trim().isNotEmpty) {
+          _bot!.text = r.text;
+          _bot!.info = r.info;
+        } else if (_bot == null && r.text.trim().isNotEmpty) {
+          chat.msgs.add(Msg(r.text, false, info: r.info));
+        }
+        chat.msgs.add(Msg(
+          'You stopped this response. No further response was generated.',
+          false,
+          isNotice: true,
+        ));
+      } else if (r.isError) {
         chat.msgs.add(Msg(r.text, false, isError: true));
       } else if (_bot != null) {
         _bot!.text = r.text;
@@ -796,15 +1183,17 @@ class _ChatScreenState extends State<ChatScreen> {
     final fg = fgOf(context);
 
     final showActions =
-        !m.mine && !m.isError && !identical(m, _bot);
+        !m.mine && !m.isError && !m.isNotice && !identical(m, _bot);
 
     final playing = identical(_speaking, m);
 
     final tint = m.isError
         ? const Color(0xFFFF6B6B)
-        : m.mine
-            ? const Color(0xFF6C8CFF)
-            : null;
+        : m.isNotice
+            ? const Color(0xFF8B93A7)
+            : m.mine
+                ? const Color(0xFF6C8CFF)
+                : null;
 
     return Column(
       crossAxisAlignment:
@@ -831,7 +1220,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
 
         // Reliability note shown below completed AI replies.
-        if (!m.mine && !m.isError && !identical(m, _bot))
+        if (!m.mine && !m.isError && !m.isNotice && !identical(m, _bot))
           Padding(
             padding: const EdgeInsets.only(left: 5, top: 5, bottom: 2),
             child: Text(
@@ -854,6 +1243,13 @@ class _ChatScreenState extends State<ChatScreen> {
                   size: 30,
                   tip: 'Copy',
                   onTap: () => _copy(m),
+                ),
+                const SizedBox(width: 6),
+                GlassIconButton(
+                  icon: m.isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  size: 30,
+                  tip: m.isPinned ? 'Unpin message' : 'Pin message',
+                  onTap: () => _togglePin(m),
                 ),
                 const SizedBox(width: 8),
                 GlassIconButton(
@@ -961,7 +1357,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   minLines: 1,
                   maxLines: 4,
                   keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.send,
+                  textInputAction: TextInputAction.newline,
                   style: TextStyle(
                     color: fg,
                     fontSize: 16,
@@ -981,9 +1377,6 @@ class _ChatScreenState extends State<ChatScreen> {
                       vertical: 10,
                     ),
                   ),
-                  onSubmitted: (_) {
-                    if (!_loading) _send();
-                  },
                 ),
               ),
               const SizedBox(width: 6),
@@ -1028,6 +1421,36 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _drawer() {
     final fg = fgOf(context);
+    final pinnedItems = <Widget>[];
+    for (final chat in _chats) {
+      for (final message in chat.msgs.where((m) => m.isPinned)) {
+        pinnedItems.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 7),
+            child: Pop(
+              onTap: () => _openChat(chat),
+              child: GlassBox(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  children: [
+                    const Icon(Icons.push_pin_rounded, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        message.text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: fg),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
 
     return Drawer(
       backgroundColor: Colors.transparent,
@@ -1095,7 +1518,22 @@ class _ChatScreenState extends State<ChatScreen> {
                         )
                       : ListView(
                           padding: EdgeInsets.zero,
-                          children: _chats.map((c) {
+                          children: [
+                            if (pinnedItems.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text('Pinned messages',
+                                    style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
+                              ),
+                              ...pinnedItems,
+                              const Divider(height: 18),
+                            ],
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text('Recent chats',
+                                  style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
+                            ),
+                            ..._chats.map((c) {
                             final d =
                                 DateTime.fromMillisecondsSinceEpoch(
                               c.updated,
@@ -1153,7 +1591,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ),
                               ),
                             );
-                          }).toList(),
+                          }),
+                          ],
                         ),
                 ),
               ],
@@ -1256,6 +1695,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     'Gallery': Icons.photo_library_outlined,
   };
 
+  Future<void> _exportChats() async {
+    final data = await ChatStore.exportAllJson();
+    await Clipboard.setData(ClipboardData(text: data));
+    if (mounted) setState(() => _status = 'Chat backup JSON copied to clipboard.');
+  }
+
+  Future<void> _clearChats() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear all local chats?'),
+        content: const Text('This removes chat history stored on this device. This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear all')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ChatStore.clearAll();
+    if (mounted) setState(() => _status = 'All local chats were cleared.');
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await Supabase.instance.client.auth.signOut();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _status = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _status = 'Could not sign out. Please try again.');
+    }
+  }
+
   Future<void> _test() async {
     if (backendUrl.startsWith('PASTE')) {
       setState(() {
@@ -1343,6 +1815,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
               children: [
+                Glass(
+                  radius: 24,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Account', style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
+                      const SizedBox(height: 6),
+                      Text(
+                        (Supabase.instance.client.auth.currentUser?.userMetadata?['full_name'] ??
+                            Supabase.instance.client.auth.currentUser?.userMetadata?['name'] ??
+                            'Zara user').toString(),
+                        style: TextStyle(fontWeight: FontWeight.w600, color: fg),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        Supabase.instance.client.auth.currentUser?.email ?? 'Signed in',
+                        style: TextStyle(fontSize: 13, color: fg.withAlpha(170)),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _exportChats,
+                              icon: const Icon(Icons.download_outlined),
+                              label: const Text('Export chats'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _clearChats,
+                              icon: const Icon(Icons.delete_sweep_outlined),
+                              label: const Text('Clear chats'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _signOut,
+                          icon: const Icon(Icons.logout_rounded),
+                          label: const Text('Sign out / Switch account'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
                 Glass(
                   radius: 24,
                   padding: const EdgeInsets.all(16),

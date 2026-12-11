@@ -1,0 +1,26 @@
+name: Deploy Worker
+
+# The backend (Cloudflare Worker) is deployed from GitHub, so no code editor on the Cloudflare website is needed.
+# Edit backend/src/index.js on GitHub and this runs by itself.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          # uses the secret names that already exist in your repo
+          apiToken: ${{ secrets.CF_DEPLOY_TOKEN || secrets.CF_API_TOKEN }}
+          accountId: ${{ secrets.CF_ACCOUNT_ID }}
+          workingDirectory: backend

@@ -13,7 +13,7 @@ const GROQ_MODEL = 'openai/gpt-oss-120b';
 const GROQ_FAST = 'openai/gpt-oss-20b'; // tiny and very fast: used for greetings
 // Cloudflare Workers AI: runs inside your own Cloudflare account, needs no key and no signup
 // (free: 10,000 "neurons" a day). It is used as a backup when Gemini is slow or busy.
-const CF_FAST = '@cf/meta/llama-3.1-8b-instruct';
+const CF_FAST = '@cf/openai/gpt-oss-20b';
 const CF_BIG = '@cf/meta/llama-4-scout-17b-16e-instruct';
 
 const PERSONA = [
@@ -413,7 +413,7 @@ function buildPlan(d, env) {
   } else if (d.small) {
     // greetings: tiny fast models first, Gemini lite right behind them
     groq(GROQ_FAST, 'gpt-oss-20b', 4000);
-    cf(CF_FAST, 'llama-3.1-8b', 4000);
+    cf(CF_FAST, 'gpt-oss-20b', 4000);
     gem(LITE, { wait: 5000 });
     gem(FLASH, { wait: 8000 });
   } else if (d.lite) {

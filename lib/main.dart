@@ -426,6 +426,13 @@ class SetupRequiredScreen extends StatelessWidget {
 }
 
 
+String _speedLine(String name, dynamic v) {
+  if (v is! Map) return '$name: no data';
+  final ms = v['ms'] ?? 0;
+  if (v['ok'] == true) return '$name: OK (${(ms / 1000).toStringAsFixed(1)}s)';
+  return '$name: FAILED (${v['err'] ?? 'error'})';
+}
+
 class Reply {
   final String text;
   final bool isError;
@@ -458,7 +465,8 @@ class _ChatScreenState extends State<ChatScreen> {
   final _speech = SpeechToText();
   final _tts = FlutterTts();
 
-  http.Client? _activeClient;
+  // One connection that stays open and is reused for every message (faster than a new one each time)
+  http.Client _http = http.Client();
 
   bool _speechReady = false;
   bool _listening = false;
@@ -476,7 +484,7 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
 
     if (!backendUrl.startsWith('PASTE')) {
-      http.get(Uri.parse(backendUrl)).timeout(
+      _http.get(Uri.parse(backendUrl)).timeout(
         const Duration(seconds: 8),
       ).catchError((_) => http.Response('', 0));
     }
@@ -502,7 +510,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    _activeClient?.close();
+    _http.close();
     _ctrl.dispose();
     _scroll.dispose();
     _speech.stop();
@@ -842,8 +850,9 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     }
 
-    // Closing this request client interrupts the active HTTP stream.
-    _activeClient?.close();
+    // Closing the client interrupts the active HTTP stream; a fresh one is made for the next message.
+    _http.close();
+    _http = http.Client();
   }
 
   // ---------- sending ----------
@@ -1009,8 +1018,7 @@ class _ChatScreenState extends State<ChatScreen> {
             '${attempt > 0 ? ' · try 2' : ''}';
       }
 
-      final requestClient = http.Client();
-      _activeClient = requestClient;
+      final requestClient = _http;
 
       try {
         final req = http.Request(
@@ -1024,10 +1032,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
         final res = await requestClient
             .send(req)
-            .timeout(const Duration(seconds: 45));
+            .timeout(const Duration(seconds: 30));
 
         if (_stopRequested) {
-          requestClient.close();
           return Reply(full.trim(), false, full.isNotEmpty ? info() : null);
         }
 
@@ -1049,9 +1056,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
           lastError = 'Error ${res.statusCode}: $msg';
 
-          if (res.statusCode == 502 || res.statusCode == 503) {
-            requestClient.close();
-            await Future.delayed(const Duration(seconds: 1));
+          // Retry once, but only if the failure came fast (otherwise you would wait twice).
+          if ((res.statusCode == 502 || res.statusCode == 503) &&
+              attempt == 0 &&
+              sw.elapsedMilliseconds < 12000) {
+            await Future.delayed(const Duration(milliseconds: 500));
             continue;
           }
 
@@ -1095,6 +1104,10 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         }
 
+        // A stuck connection: drop it and open a fresh one.
+        _http.close();
+        _http = http.Client();
+
         if (full.trim().isNotEmpty) {
           return Reply(full.trim(), false, info());
         }
@@ -1102,12 +1115,6 @@ class _ChatScreenState extends State<ChatScreen> {
         lastError = e is TimeoutException
             ? 'The backend is taking too long. Please try again.'
             : 'Network error. Check your internet and try again.';
-      } finally {
-        requestClient.close();
-
-        if (identical(_activeClient, requestClient)) {
-          _activeClient = null;
-        }
       }
     }
 
@@ -1731,13 +1738,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _test() async {
     if (backendUrl.startsWith('PASTE')) {
       setState(() {
-        _status =
-            'The backend address is not set yet (lib/config.dart).';
+        _status = 'The backend address is not set yet (lib/config.dart).';
       });
       return;
     }
 
-    setState(() => _status = 'Testing connection...');
+    setState(() => _status = 'Testing connection and AI speed...');
 
     var result = '';
 
@@ -1755,15 +1761,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final j = jsonDecode(r.body);
 
         result = 'Connected\n'
-            'Gemini: ${j['gemini'] == true ? 'ready' : 'key missing'}\n'
-            'Groq backup: ${j['groq'] == true ? 'ready' : 'not added'}\n'
+            'Gemini key: ${j['gemini'] == true ? 'added' : 'missing'}\n'
+            'Groq key: ${j['groq'] == true ? 'added' : 'not added'}\n'
             'Web search: ${j['search'] == 'tavily' ? 'ready' : 'basic only'}';
+
+        try {
+          final d = await http
+              .get(
+                Uri.parse('$backendUrl/diag'),
+                headers: {'x-app-token': appToken},
+              )
+              .timeout(const Duration(seconds: 20));
+
+          if (d.statusCode == 200) {
+            final k = jsonDecode(d.body);
+            result += '\n\nAI speed test:\n'
+                '${_speedLine('Gemini lite', k['gemini_lite'])}\n'
+                '${_speedLine('Gemini flash', k['gemini_flash'])}\n'
+                '${_speedLine('Groq 20B', k['groq_20b'])}\n'
+                '${_speedLine('Groq 120B', k['groq_120b'])}\n'
+                '${_speedLine('Cloudflare AI small', k['cf_fast'])}\n'
+                '${_speedLine('Cloudflare AI big', k['cf_big'])}';
+          } else {
+            result += '\n\nSpeed test is not in your backend yet. Update worker.js.';
+          }
+        } catch (_) {
+          result += '\n\nSpeed test timed out.';
+        }
       } else {
         result = 'Error ${r.statusCode}';
       }
     } catch (_) {
-      result =
-          'Could not reach the backend. Check the address in lib/config.dart.';
+      result = 'Could not reach the backend. Check the address in lib/config.dart.';
     }
 
     if (mounted) {

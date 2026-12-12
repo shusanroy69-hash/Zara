@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -23,6 +24,48 @@ jobs:
 
       - name: Create Android scaffolding
         run: flutter create --platforms=android --project-name my_agent .
+
+      - name: Set Android compile SDK to 36
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          candidates = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          gradle_file = next((p for p in candidates if p.exists()), None)
+
+          if gradle_file is None:
+              raise SystemExit("ERROR: Android app Gradle file not found")
+
+          content = gradle_file.read_text()
+
+          patterns = [
+              (r'compileSdk\s*=\s*flutter\.compileSdkVersion',
+               'compileSdk = 36'),
+              (r'compileSdkVersion\s+flutter\.compileSdkVersion',
+               'compileSdkVersion 36'),
+              (r'compileSdk\s*=\s*\d+',
+               'compileSdk = 36'),
+              (r'compileSdkVersion\s+\d+',
+               'compileSdkVersion 36'),
+          ]
+
+          updated = content
+          for pattern, replacement in patterns:
+              updated, count = re.subn(pattern, replacement, updated, count=1)
+              if count:
+                  break
+
+          if updated == content:
+              raise SystemExit("ERROR: Could not find compileSdk setting")
+
+          gradle_file.write_text(updated)
+          print(f"Updated {gradle_file}: compileSdk = 36")
+          PY
 
       - name: Set app name
         run: |

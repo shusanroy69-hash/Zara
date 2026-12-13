@@ -1,381 +1,225 @@
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
-import 'glass_ui.dart';
-
-// Splits a chat message into normal text, code blocks and prompt blocks,
-// and draws each code / prompt block in its own box with a Copy button.
 
 enum BlockKind { text, code, prompt }
 
 class MsgBlock {
   final BlockKind kind;
-  final String lang;
   final String content;
-  final bool open; // the closing fence has not arrived yet (still streaming)
+  final String language;
 
-  const MsgBlock(this.kind, this.content, {this.lang = '', this.open = false});
+  const MsgBlock({
+    required this.kind,
+    required this.content,
+    this.language = '',
+  });
 }
 
-// A block starts with a line of 3 or more backticks (optionally followed by a
-// language name) and ends with a line of at least as many backticks.
-// The language "prompt" makes a Prompt Block; every other language is a Code Block.
 List<MsgBlock> parseBlocks(String input) {
-  // Ordinary messages (no fence at all) are returned untouched.
-  if (!input.contains('```')) {
-    return [MsgBlock(BlockKind.text, input)];
-  }
+  final blocks = <MsgBlock>[];
+  final regex = RegExp(
+    r'```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```',
+  );
 
-  final text = input.replaceAll('\r\n', '\n');
-  final out = <MsgBlock>[];
-  final buf = <String>[];
-  final openRe = RegExp(r'^(`{3,})\s*([^\s`]*)');
+  int lastIndex = 0;
 
-  var inFence = false;
-  var fenceLen = 3;
-  var fenceLang = '';
-
-  void flushText() {
-    final t = buf.join('\n').trim();
-    buf.clear();
-    if (t.isNotEmpty) out.add(MsgBlock(BlockKind.text, t));
-  }
-
-  void flushFence(bool open) {
-    final c = buf.join('\n');
-    buf.clear();
-    final kind = fenceLang == 'prompt' ? BlockKind.prompt : BlockKind.code;
-    out.add(MsgBlock(kind, c, lang: fenceLang, open: open));
-  }
-
-  for (final raw in text.split('\n')) {
-    final line = raw.trimLeft();
-
-    if (!inFence) {
-      final m = openRe.firstMatch(line);
-      if (m != null) {
-        flushText();
-        inFence = true;
-        fenceLen = m.group(1)!.length;
-        fenceLang = (m.group(2) ?? '').toLowerCase();
-      } else {
-        buf.add(raw);
-      }
-    } else {
-      final closes = RegExp('^`{$fenceLen,}\\s*\$').hasMatch(line);
-      if (closes) {
-        flushFence(false);
-        inFence = false;
-        fenceLang = '';
-      } else {
-        buf.add(raw);
+  for (final match in regex.allMatches(input)) {
+    if (match.start > lastIndex) {
+      final text = input.substring(lastIndex, match.start).trim();
+      if (text.isNotEmpty) {
+        blocks.add(MsgBlock(
+          kind: BlockKind.text,
+          content: text,
+        ));
       }
     }
-  }
 
-  if (inFence) {
-    flushFence(true);
-  } else {
-    flushText();
-  }
+    final language = (match.group(1) ?? '').trim().toLowerCase();
+    final content = (match.group(2) ?? '').trim();
 
-  if (out.isEmpty) out.add(MsgBlock(BlockKind.text, input));
-  return out;
-}
+    final isPrompt = language == 'prompt';
 
-// ---------- simple syntax colours (no extra package) ----------
-
-const _cKeyword = Color(0xFFC792EA);
-const _cString = Color(0xFFC3E88D);
-const _cNumber = Color(0xFFF78C6C);
-const _cComment = Color(0xFF7F8EA3);
-
-const _plainLangs = <String>{
-  '',
-  'text',
-  'txt',
-  'plaintext',
-  'markdown',
-  'md',
-  'prompt',
-  'log',
-  'csv',
-};
-
-const _hashLangs = <String>{
-  'python',
-  'py',
-  'bash',
-  'sh',
-  'shell',
-  'zsh',
-  'yaml',
-  'yml',
-  'ruby',
-  'rb',
-  'toml',
-  'r',
-  'perl',
-  'powershell',
-  'ps1',
-  'dockerfile',
-  'makefile',
-  'conf',
-  'ini',
-};
-
-const _keywords =
-    r'\b(?:abstract|as|async|await|break|case|catch|class|const|continue|def|default|do|else|elif|enum|export|extends|final|finally|for|from|function|if|implements|import|in|interface|is|lambda|let|new|null|nil|override|package|private|protected|public|return|static|struct|super|switch|this|throw|try|typedef|var|void|while|with|yield|true|false|None|True|False|fun|val|fn|pub|use|mod|impl|trait|match|select|from|where|insert|update|delete|create|table|into|values|set|and|or|not|int|string|bool|double|float|long|char|echo|fi|then|done)\b';
-
-List<TextSpan> highlightCode(String code, String lang) {
-  final l = lang.toLowerCase();
-  if (_plainLangs.contains(l) || code.length > 20000) {
-    return [TextSpan(text: code)];
-  }
-
-  String comment;
-  if (_hashLangs.contains(l)) {
-    comment = r'#[^\n]*';
-  } else if (l == 'sql') {
-    comment = r'--[^\n]*|/\*[\s\S]*?(?:\*/|$)';
-  } else if (l == 'html' || l == 'xml' || l == 'svg') {
-    comment = r'<!--[\s\S]*?(?:-->|$)';
-  } else {
-    comment = r'//[^\n]*|/\*[\s\S]*?(?:\*/|$)';
-  }
-
-  final dq3 = r'"""[\s\S]*?(?:"""|$)';
-  final sq3 = r"'''[\s\S]*?(?:'''|$)";
-  final dq = r'"(?:\\.|[^"\\\n])*"?';
-  final sq = r"'(?:\\.|[^'\\\n])*'?";
-  final bt = r'`(?:\\.|[^`\\])*`?';
-  final strings = '$dq3|$sq3|$dq|$sq|$bt';
-  const number = r'\b\d+(?:\.\d+)?\b';
-
-  final re = RegExp('($comment)|($strings)|($number)|($_keywords)');
-
-  final spans = <TextSpan>[];
-  var last = 0;
-
-  for (final m in re.allMatches(code)) {
-    if (m.start > last) {
-      spans.add(TextSpan(text: code.substring(last, m.start)));
-    }
-
-    final t = m.group(0) ?? '';
-    Color color;
-    FontStyle? fontStyle;
-
-    if (m.group(1) != null) {
-      color = _cComment;
-      fontStyle = FontStyle.italic;
-    } else if (m.group(2) != null) {
-      color = _cString;
-    } else if (m.group(3) != null) {
-      color = _cNumber;
-    } else {
-      color = _cKeyword;
-    }
-
-    spans.add(TextSpan(
-      text: t,
-      style: TextStyle(color: color, fontStyle: fontStyle),
+    blocks.add(MsgBlock(
+      kind: isPrompt ? BlockKind.prompt : BlockKind.code,
+      content: content,
+      language: isPrompt ? 'prompt' : language,
     ));
-    last = m.end;
+
+    lastIndex = match.end;
   }
 
-  if (last < code.length) {
-    spans.add(TextSpan(text: code.substring(last)));
+  if (lastIndex < input.length) {
+    final text = input.substring(lastIndex).trim();
+    if (text.isNotEmpty) {
+      blocks.add(MsgBlock(
+        kind: BlockKind.text,
+        content: text,
+      ));
+    }
   }
 
-  return spans;
+  if (blocks.isEmpty && input.trim().isNotEmpty) {
+    blocks.add(MsgBlock(
+      kind: BlockKind.text,
+      content: input.trim(),
+    ));
+  }
+
+  return blocks;
 }
 
-// ---------- widgets ----------
-
-// The text of one chat message. Normal messages look exactly as before;
-// code and prompts get their own boxes with a Copy button.
 class MessageBody extends StatelessWidget {
   final String text;
   final Color fg;
 
-  const MessageBody({super.key, required this.text, required this.fg});
+  const MessageBody({
+    super.key,
+    required this.text,
+    required this.fg,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final style = TextStyle(color: fg, fontSize: 15.5, height: 1.35);
     final blocks = parseBlocks(text);
 
-    if (blocks.length == 1 && blocks.first.kind == BlockKind.text) {
-      return SelectableText(text, style: style);
-    }
-
     return Column(
-      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (final b in blocks)
-          if (b.kind == BlockKind.text)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: SelectableText(b.content, style: style),
+        for (int i = 0; i < blocks.length; i++) ...[
+          if (i > 0) const SizedBox(height: 12),
+          if (blocks[i].kind == BlockKind.text)
+            SelectableText(
+              blocks[i].content,
+              style: TextStyle(
+                color: fg,
+                fontSize: 15,
+                height: 1.5,
+              ),
+            )
+          else if (blocks[i].kind == BlockKind.code)
+            CodeBlockView(
+              content: blocks[i].content,
+              language: blocks[i].language,
+              isPrompt: false,
             )
           else
-            SizedBox(
-              width: double.infinity,
-              child: CodeBlockView(block: b),
+            CodeBlockView(
+              content: blocks[i].content,
+              language: 'prompt',
+              isPrompt: true,
             ),
+        ],
       ],
     );
   }
 }
 
-class CodeBlockView extends StatefulWidget {
-  final MsgBlock block;
+class CodeBlockView extends StatelessWidget {
+  final String content;
+  final String language;
+  final bool isPrompt;
 
-  const CodeBlockView({super.key, required this.block});
+  const CodeBlockView({
+    super.key,
+    required this.content,
+    this.language = '',
+    this.isPrompt = false,
+  });
 
-  @override
-  State<CodeBlockView> createState() => _CodeBlockViewState();
-}
+  Future<void> _copy(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: content));
 
-class _CodeBlockViewState extends State<CodeBlockView> {
-  bool _copied = false;
+    if (!context.mounted) return;
 
-  Future<void> _copy() async {
-    // Copies the whole block exactly as written, with nothing missing.
-    await Clipboard.setData(ClipboardData(text: widget.block.content));
-
-    if (!mounted) return;
-    setState(() => _copied = true);
-
-    await Future.delayed(const Duration(milliseconds: 1600));
-
-    if (mounted) setState(() => _copied = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          isPrompt ? 'Prompt copied' : 'Code copied',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final b = widget.block;
-    final isPrompt = b.kind == BlockKind.prompt;
-    final dark = isDark(context);
-
-    final panel = isPrompt
-        ? (dark ? const Color(0xFF241F4D) : const Color(0xFFEDE9FF))
-        : const Color(0xFF0F172A);
-    final header = isPrompt
-        ? (dark ? const Color(0xFF30296B) : const Color(0xFFDCD5FF))
-        : const Color(0xFF1E293B);
-    final headerText = isPrompt
-        ? (dark ? const Color(0xFFD9D4FF) : const Color(0xFF3B2F8F))
-        : const Color(0xFF9FB0C8);
-    final bodyText = isPrompt
-        ? (dark ? Colors.white : const Color(0xFF1B1647))
-        : const Color(0xFFE6EDF3);
-
-    final label = isPrompt
+    final title = isPrompt
         ? 'Prompt'
-        : (b.lang.isEmpty ? 'Code' : b.lang);
-
-    final Widget body;
-    if (isPrompt) {
-      body = Padding(
-        padding: const EdgeInsets.all(12),
-        child: SelectableText(
-          b.content,
-          style: TextStyle(color: bodyText, fontSize: 14.5, height: 1.4),
-        ),
-      );
-    } else {
-      final mono = TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 13,
-        height: 1.45,
-        color: bodyText,
-      );
-      body = SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.all(12),
-        child: SelectableText.rich(
-          TextSpan(children: highlightCode(b.content, b.lang)),
-          style: mono,
-        ),
-      );
-    }
+        : (language.isEmpty ? 'Code' : language.toUpperCase());
 
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6),
+      width: double.infinity,
       decoration: BoxDecoration(
-        color: panel,
+        color: const Color(0xFF111318),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0x33FFFFFF)),
+        border: Border.all(
+          color: isPrompt
+              ? const Color(0xFFB58B42)
+              : const Color(0xFF414650),
+        ),
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              color: header,
-              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-              child: Row(
-                children: [
-                  Icon(
-                    isPrompt ? Icons.auto_awesome_rounded : Icons.code_rounded,
-                    size: 16,
-                    color: headerText,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      b.open ? '$label  (writing...)' : label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: headerText,
-                      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 9,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  isPrompt ? Icons.auto_awesome : Icons.code,
+                  size: 17,
+                  color: isPrompt
+                      ? const Color(0xFFE5BD72)
+                      : Colors.lightBlueAccent,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
                     ),
                   ),
-                  Pop(
-                    onTap: _copy,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0x22FFFFFF),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _copied ? Icons.check_rounded : Icons.copy_rounded,
-                            size: 15,
-                            color: headerText,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _copied ? 'Copied' : 'Copy',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: headerText,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _copy(context),
+                  icon: const Icon(Icons.copy, size: 15),
+                  label: Text(isPrompt ? 'Copy Prompt' : 'Copy Code'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFE5BD72),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    visualDensity: VisualDensity.compact,
                   ),
-                ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(
+            height: 1,
+            color: Color(0xFF343943),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(13),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SelectableText(
+                content,
+                style: const TextStyle(
+                  color: Color(0xFFE6E8ED),
+                  fontSize: 13,
+                  height: 1.6,
+                  fontFamily: 'monospace',
+                ),
               ),
             ),
-            body,
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

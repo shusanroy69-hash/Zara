@@ -408,7 +408,7 @@ async function* geminiRun(cfg, system, msgs, env, signal) {
     contents: toContents(msgs),
   };
 
-  if (cfg.code) body.tools = [{ code_execution: {} }];
+  if (cfg.code) body.tools = [{ codeExecution: {} }];
   if (cfg.think) body.generationConfig = { thinkingConfig: { thinkingLevel: 'low' } };
 
   const res = await fetch(

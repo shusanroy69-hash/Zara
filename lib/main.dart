@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -16,6 +15,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'chat_store.dart';
 import 'glass_ui.dart';
 import 'config.dart';
+import 'chat_blocks.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1035,9 +1035,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
         final res = await requestClient
             .send(req)
-            .timeout(const Duration(seconds: 30));
-
-        if (_stopRequested) {
+            .timeout(const Duration(seconds: 30));        if (_stopRequested) {
           return Reply(full.trim(), false, full.isNotEmpty ? info() : null);
         }
 
@@ -1217,14 +1215,19 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             child: GlassBox(
               tint: tint,
-              child: SelectableText(
-                m.text,
-                style: TextStyle(
-                  color: fg,
-                  fontSize: 15.5,
-                  height: 1.35,
-                ),
-              ),
+              child: m.mine
+                  ? SelectableText(
+                      m.text,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 15.5,
+                        height: 1.35,
+                      ),
+                    )
+                  : MessageBody(
+                      text: m.text,
+                      fg: fg,
+                    ),
             ),
           ),
         ),
@@ -1611,9 +1614,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
-  }
-
-  // ---------- main screen ----------
+  }  // ---------- main screen ----------
 
   @override
   Widget build(BuildContext context) {

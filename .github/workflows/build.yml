@@ -11,21 +11,25 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - uses: subosito/flutter-action@v2
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
 
-      - name: Create Android scaffolding
+      - name: Create Android Scaffolding
         run: flutter create --platforms=android --project-name my_agent .
 
-      - name: Set Android compile SDK to 36
+      - name: Set Android Compile SDK to 36
+        shell: bash
         run: |
           python3 - <<'PY'
           import re
@@ -55,8 +59,14 @@ jobs:
           ]
 
           updated = content
+
           for pattern, replacement in patterns:
-              updated, count = re.subn(pattern, replacement, updated, count=1)
+              updated, count = re.subn(
+                  pattern,
+                  replacement,
+                  updated,
+                  count=1
+              )
               if count:
                   break
 
@@ -64,14 +74,16 @@ jobs:
               raise SystemExit("ERROR: Could not find compileSdk setting")
 
           gradle_file.write_text(updated)
-          print(f"Updated {gradle_file}: compileSdk = 36")
+
+          print(f"Updated {gradle_file}")
+          print("Android compile SDK is set to 36")
           PY
 
-      - name: Set app name
+      - name: Set App Name
         run: |
           sed -i 's|android:label="[^"]*"|android:label="Zara"|' android/app/src/main/AndroidManifest.xml
 
-      - name: Add permissions
+      - name: Add Android Permissions
         run: |
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
 
@@ -86,6 +98,7 @@ jobs:
 
           if "io.srehub.yourzara" not in content:
               pattern = r'(<activity\b(?=[^>]*android:name="[^"]*MainActivity")[^>]*>)([\s\S]*?)(</activity>)'
+
               deep_link = '''
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW" />
@@ -94,35 +107,45 @@ jobs:
                           <data android:scheme="io.srehub.yourzara" android:host="login-callback" />
                       </intent-filter>
               '''
+
               updated, count = re.subn(
                   pattern,
                   lambda m: m.group(1) + m.group(2) + deep_link + m.group(3),
                   content,
                   count=1
               )
+
               if count != 1:
                   raise SystemExit("ERROR: MainActivity not found in AndroidManifest.xml")
+
               path.write_text(updated)
+
+          print("Google Login Deep Link configured")
           PY
 
-      - name: Make app icon
+      - name: Generate Zara App Icon
         run: |
           if [ -f logo.png ]; then
             flutter pub add --dev flutter_launcher_icons
+
             printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "logo.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "logo.png"\n' > flutter_launcher_icons.yaml
+
             dart run flutter_launcher_icons
           else
             echo "ERROR: logo.png not found"
             exit 1
           fi
 
-      - name: Get dependencies
+      - name: Get Dependencies
         run: flutter pub get
 
-      - name: Build release APK
+      - name: Build Release APK
         run: flutter build apk --release
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
         with:
           name: zara-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7

@@ -47,7 +47,8 @@ const PERSONA = [
 
   'PHONE FRIENDLINESS: Keep ordinary replies readable and natural on a phone. Use plain text by default. Avoid unnecessary markdown, headings, tables and long introductions. Use numbered steps when explaining a process.',
 
-  'MATH: Solve mathematical problems step by step when appropriate and verify calculations before replying.'
+  'MATH: Solve mathematical problems step by step when appropriate and verify calculations before replying.',
+'RESPONSE FORMATTING: Keep normal explanations in ordinary text. Put programming code in fenced Markdown code blocks with the correct language identifier, such as ```dart or ```javascript. Put copyable AI prompts in fenced blocks using the exact language identifier ```prompt. Keep explanations outside these blocks. Use separate blocks for separate code snippets or prompts. Never combine the explanation and copyable content in one block. Do not put ordinary conversation inside code blocks.'
 ].join(' ');
 
 const ESCAPE =

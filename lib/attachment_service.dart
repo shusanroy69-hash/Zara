@@ -1,106 +1,18 @@
-import 'dart:io';
-import 'dart:typed_data';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 
-enum ZaraAttachmentType {
-  image,
-  document,
-  audio,
-  video,
-  other,
-}
+import 'attachment_models.dart';
 
-class ZaraAttachment {
-  final String name;
-  final String path;
-  final String extension;
-  final ZaraAttachmentType type;
-  final int size;
-
-  const ZaraAttachment({
-    required this.name,
-    required this.path,
-    required this.extension,
-    required this.type,
-    required this.size,
-  });
-
-  File get file => File(path);
-
-  Future<Uint8List> readBytes() async {
-    return await file.readAsBytes();
-  }
-
-  Map<String, dynamic> toJson() => {
-        'name': name,
-        'path': path,
-        'extension': extension,
-        'type': type.name,
-        'size': size,
-      };
-}
-
+// Opens the Android pickers and turns the result into ZaraAttachment items.
+// Nothing is uploaded or sent here.
 class AttachmentService {
-  static final ImagePicker _imagePicker = ImagePicker();
+  static final ImagePicker _picker = ImagePicker();
 
-  static ZaraAttachmentType _getType(String extension) {
-    final ext = extension.toLowerCase();
+  // Some pickers return a name without an extension; the real file path has it.
+  static String _nameOf(XFile x) =>
+      x.name.contains('.') ? x.name : x.path.split('/').last;
 
-    if ([
-      'jpg',
-      'jpeg',
-      'png',
-      'webp',
-      'gif',
-      'bmp',
-      'heic',
-    ].contains(ext)) {
-      return ZaraAttachmentType.image;
-    }
-
-    if ([
-      'pdf',
-      'doc',
-      'docx',
-      'txt',
-      'rtf',
-      'xls',
-      'xlsx',
-      'ppt',
-      'pptx',
-      'zip',
-      'csv',
-    ].contains(ext)) {
-      return ZaraAttachmentType.document;
-    }
-
-    if ([
-      'mp3',
-      'wav',
-      'm4a',
-      'aac',
-      'ogg',
-      'flac',
-    ].contains(ext)) {
-      return ZaraAttachmentType.audio;
-    }
-
-    if ([
-      'mp4',
-      'mov',
-      'avi',
-      'mkv',
-      'webm',
-      '3gp',
-    ].contains(ext)) {
-      return ZaraAttachmentType.video;
-    }
-
-    return ZaraAttachmentType.other;
-  }
-
+  // Files: the Android system file picker, any type, several files.
   static Future<List<ZaraAttachment>> pickFiles() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.any,
@@ -110,103 +22,39 @@ class AttachmentService {
 
     if (result == null) return [];
 
-    return _convertFiles(result.files);
+    final out = <ZaraAttachment>[];
+    for (final f in result.files) {
+      final p = f.path;
+      if (p == null) continue;
+      out.add(ZaraAttachment.create(name: f.name, path: p, size: f.size));
+    }
+    return out;
   }
 
-  static Future<List<ZaraAttachment>> pickDocuments() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: [
-        'pdf',
-        'doc',
-        'docx',
-        'txt',
-        'rtf',
-        'xls',
-        'xlsx',
-        'ppt',
-        'pptx',
-        'zip',
-        'csv',
-      ],
-      allowMultiple: true,
-      withData: false,
-    );
-
-    if (result == null) return [];
-
-    return _convertFiles(result.files);
-  }
-
-  static Future<List<ZaraAttachment>> pickImages() async {
-    final result = await _imagePicker.pickMultiImage();
-
-    return result.map(_convertImage).toList();
-  }
-
+  // Camera: one photo. It is not sent until the user presses Send.
   static Future<ZaraAttachment?> takePhoto() async {
-    final result = await _imagePicker.pickImage(
+    final x = await _picker.pickImage(
       source: ImageSource.camera,
-      imageQuality: 85,
+      maxWidth: 2560,
+      maxHeight: 2560,
+      imageQuality: 88,
     );
 
-    if (result == null) return null;
+    if (x == null) return null;
 
-    return _convertImage(result);
+    final size = await x.length();
+    return ZaraAttachment.create(name: _nameOf(x), path: x.path, size: size);
   }
 
-  static Future<List<ZaraAttachment>> pickAudio() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.audio,
-      allowMultiple: true,
-      withData: false,
-    );
+  // Gallery: images AND videos, several at once.
+  static Future<List<ZaraAttachment>> pickGallery() async {
+    final xs = await _picker.pickMultipleMedia();
 
-    if (result == null) return [];
-
-    return _convertFiles(result.files);
-  }
-
-  static Future<List<ZaraAttachment>> pickVideos() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.video,
-      allowMultiple: true,
-      withData: false,
-    );
-
-    if (result == null) return [];
-
-    return _convertFiles(result.files);
-  }
-
-  static List<ZaraAttachment> _convertFiles(
-    List<PlatformFile> files,
-  ) {
-    return files
-        .where((item) => item.path != null)
-        .map((item) {
-      final extension = (item.extension ?? '').toLowerCase();
-
-      return ZaraAttachment(
-        name: item.name,
-        path: item.path!,
-        extension: extension,
-        type: _getType(extension),
-        size: item.size,
-      );
-    }).toList();
-  }
-
-  static ZaraAttachment _convertImage(XFile image) {
-    final extension =
-        image.name.contains('.') ? image.name.split('.').last : 'jpg';
-
-    return ZaraAttachment(
-      name: image.name,
-      path: image.path,
-      extension: extension.toLowerCase(),
-      type: ZaraAttachmentType.image,
-      size: 0,
-    );
+    final out = <ZaraAttachment>[];
+    for (final x in xs) {
+      final size = await x.length();
+      out.add(ZaraAttachment.create(name: _nameOf(x), path: x.path, size: size));
+    }
+    return out;
   }
 }

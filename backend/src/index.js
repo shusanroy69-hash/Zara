@@ -1,3 +1,4 @@
+import { authUser, handleProcess, buildAttachContents, ATTACH_SYSTEM } from './attachments.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -405,7 +406,7 @@ function toContents(msgs) {
 async function* geminiRun(cfg, system, msgs, env, signal) {
   const body = {
     systemInstruction: { parts: [{ text: system }] },
-    contents: toContents(msgs),
+    contents: cfg.contents || toContents(msgs),
   };
 
   if (cfg.code) body.tools = [{ codeExecution: {} }];
@@ -829,7 +830,15 @@ export default {
         cf: !!env.AI,
         openrouter: !!env.OPENROUTER_API_KEY,
         search: env.TAVILY_API_KEY ? 'tavily' : 'basic',
+        attachments: !!env.GEMINI_API_KEY,
       });
+    }
+
+    // ---------- attachments: read + prepare files (needs the signed-in user) ----------
+    if (request.method === 'POST' && url.pathname === '/attachments/process') {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
+      return handleProcess(request, env, user);
     }
 
     if (request.method === 'GET' && url.pathname === '/diag') {
@@ -894,7 +903,49 @@ export default {
       return json({ error: 'Bad request.' }, 400);
     }
 
-    const msgs = (Array.isArray(data.messages) ? data.messages : [])
+    // ---------- chat WITH attachments (normal text chat below is untouched) ----------
+    const rawMsgs = Array.isArray(data.messages) ? data.messages : [];
+    const hasAttachments = rawMsgs.some(
+      (m) => m && m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length,
+    );
+
+    if (hasAttachments) {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
+
+      if (!env.GEMINI_API_KEY) {
+        return json({ error: 'File analysis needs the Gemini key, which is not configured on the server.' }, 500);
+      }
+
+      const contents = buildAttachContents(rawMsgs);
+      if (!contents.length || contents[contents.length - 1].role !== 'user') {
+        return json({ error: 'No question.' }, 400);
+      }
+
+      const nowA = typeof data.now === 'string' ? data.now.slice(0, 40) : new Date().toISOString();
+      const tzA = typeof data.tz === 'string' ? data.tz.slice(0, 20) : '';
+      const systemA = [PERSONA, `Current date and time of the user: ${nowA} (${tzA}).`, ATTACH_SYSTEM].join('\n\n');
+
+      const planA = [
+        { kind: 'gemini', model: FLASH, name: 'flash+files', wait: 60000, think: true, code: false, contents },
+        { kind: 'gemini', model: LITE, name: 'flash-lite+files', wait: 60000, think: true, code: false, contents },
+        { kind: 'gemini', model: FLASH, name: 'flash+files', wait: 60000, think: false, code: false, contents },
+      ];
+
+      const winA = await race(planA, 20000, (cfg, signal) => geminiRun(cfg, systemA, [], env, signal));
+
+      if (!winA.ok) {
+        return json({
+          error:
+            'The AI could not analyse the attachments right now. If the files were uploaded a long time ago, attach them again. ' +
+            winA.errors.join(' | '),
+        }, 502);
+      }
+
+      return streamResponse(winA, '', null);
+    }
+
+    const msgs = rawMsgs
       .filter((m) => m && typeof m.text === 'string' && m.text.trim())
       .slice(-20)
       .map((m) => ({

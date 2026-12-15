@@ -2,9 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'dart:io';
-import 'package:file_picker/file_picker.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
@@ -16,6 +13,10 @@ import 'chat_store.dart';
 import 'glass_ui.dart';
 import 'config.dart';
 import 'chat_blocks.dart';
+import 'attachment_models.dart';
+import 'attachment_pipeline.dart';
+import 'attachment_service.dart';
+import 'attachment_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -476,6 +477,12 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _loading = false;
   bool _stopRequested = false;
 
+  // Attachments chosen with the "+" button, waiting for Send.
+  final List<ZaraAttachment> _pending = [];
+  bool _preparing = false; // uploading / reading attachments before the AI is asked
+  bool _cancelPrep = false;
+  http.Client _upClient = http.Client();
+
   Msg? _bot;
   Msg? _speaking;
 
@@ -514,6 +521,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _http.close();
+    _upClient.close();
     _ctrl.dispose();
     _scroll.dispose();
     _speech.stop();
@@ -553,7 +561,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _newChat() async {
-    if (_loading) {
+    if (_loading || _preparing) {
       _note('Stop the current response before starting a new chat.');
       return;
     }
@@ -570,7 +578,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _openChat(Chat c) async {
-    if (_loading) {
+    if (_loading || _preparing) {
       _note('Stop the current response before opening another chat.');
       return;
     }
@@ -593,7 +601,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _deleteChat(Chat c) async {
-    if (_loading && c.id == _chat.id) {
+    if ((_loading || _preparing) && c.id == _chat.id) {
       _note('Stop the current response before deleting this chat.');
       return;
     }
@@ -624,7 +632,16 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (ok != true) return;
 
+    final filePaths = [
+      for (final m in c.msgs)
+        for (final a in m.attachments)
+          if (a.path != null) a.path!
+    ];
+
     await ChatStore.delete(c.id);
+
+    // Also remove this chat's files from private storage (best effort).
+    if (filePaths.isNotEmpty) AttachmentPipeline.deleteRemote(filePaths);
 
     if (!mounted) return;
 
@@ -734,7 +751,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    if (_loading) {
+    if (_loading || _preparing) {
       _note('Wait until Zara finishes responding.');
       return;
     }
@@ -840,6 +857,177 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  // ---------- attachments (+ button) ----------
+
+  void _openAttachMenu() {
+    if (_loading || _preparing) return;
+
+    FocusScope.of(context).unfocus();
+
+    showAttachSheet(
+      context,
+      onFiles: () => _pick(AttachmentService.pickFiles),
+      onCamera: _takePhoto,
+      onGallery: () => _pick(AttachmentService.pickGallery),
+    );
+  }
+
+  Future<void> _pick(Future<List<ZaraAttachment>> Function() picker) async {
+    try {
+      final list = await picker();
+      if (!mounted) return;
+      _addAttachments(list);
+    } catch (_) {
+      _note('Could not open the picker. Please try again.');
+    }
+  }
+
+  Future<void> _takePhoto() async {
+    try {
+      final a = await AttachmentService.takePhoto();
+      if (!mounted || a == null) return;
+      _addAttachments([a]);
+    } catch (_) {
+      _note('Camera could not be opened. Please allow camera permission for Zara and try again.');
+    }
+  }
+
+  void _addAttachments(List<ZaraAttachment> list) {
+    if (list.isEmpty) return;
+
+    var skipped = 0;
+
+    setState(() {
+      for (final a in list) {
+        if (_pending.any((p) => p.path == a.path)) continue;
+
+        if (_pending.length >= kMaxAttachCount) {
+          skipped++;
+          continue;
+        }
+
+        _pending.add(a);
+      }
+    });
+
+    if (skipped > 0) {
+      _note('Only $kMaxAttachCount attachments can be sent in one message.');
+    }
+  }
+
+  void _removeAttachment(ZaraAttachment a) {
+    if (_preparing) return;
+    setState(() => _pending.remove(a));
+  }
+
+  void _cancelPreparation() {
+    if (!_preparing) return;
+
+    _cancelPrep = true;
+
+    // Closing the connection stops the running upload; a fresh one is made for the next try.
+    _upClient.close();
+    _upClient = http.Client();
+  }
+
+  // Validate -> upload -> let the backend read the files. Returns true only when every
+  // attachment is ready. Files that were already uploaded are never uploaded again.
+  Future<bool> _prepareAttachments() async {
+    final blocked = _pending
+        .where((a) => a.status == AttachStatus.unsupported && a.remotePath == null)
+        .toList();
+
+    if (blocked.isNotEmpty) {
+      _note('${blocked.first.name}: ${blocked.first.error ?? 'not supported'}. Remove it to continue.');
+      return false;
+    }
+
+    setState(() => _preparing = true);
+    _cancelPrep = false;
+
+    try {
+      final chatId = _chat.id;
+
+      for (final a in _pending) {
+        if (a.remotePath != null) continue;
+
+        if (_cancelPrep) return false;
+
+        setState(() {
+          a.status = AttachStatus.uploading;
+          a.progress = 0;
+          a.error = null;
+        });
+
+        try {
+          await AttachmentPipeline.upload(
+            a,
+            chatId: chatId,
+            client: _upClient,
+            onProgress: (p) {
+              if (mounted && (p - a.progress >= 0.02 || p >= 1)) {
+                setState(() => a.progress = p);
+              }
+            },
+          );
+        } catch (e) {
+          if (!mounted) return false;
+
+          setState(() {
+            if (_cancelPrep) {
+              a.status = AttachStatus.waiting;
+              a.error = null;
+            } else {
+              a.status = AttachStatus.failed;
+              a.error = AttachmentPipeline.friendly(e);
+            }
+          });
+
+          return false;
+        }
+      }
+
+      final need = _pending
+          .where((a) => a.status != AttachStatus.ready && a.status != AttachStatus.unsupported)
+          .toList();
+
+      if (need.isNotEmpty) {
+        setState(() {
+          for (final a in need) {
+            a.status = AttachStatus.processing;
+            a.error = null;
+          }
+        });
+
+        await AttachmentPipeline.process(
+          need,
+          client: _upClient,
+          onUpdate: () {
+            if (mounted) setState(() {});
+          },
+        );
+      }
+
+      if (!mounted) return false;
+
+      if (_cancelPrep) {
+        setState(() {
+          for (final a in need) {
+            if (a.status != AttachStatus.ready && a.status != AttachStatus.unsupported) {
+              a.status = AttachStatus.waiting;
+              a.error = null;
+            }
+          }
+        });
+        return false;
+      }
+
+      return !_pending.any((a) => a.status == AttachStatus.failed);
+    } finally {
+      if (mounted) setState(() => _preparing = false);
+    }
+  }
+
   // ---------- stop generation ----------
 
   Future<void> _stopGeneration() async {
@@ -861,18 +1049,20 @@ class _ChatScreenState extends State<ChatScreen> {
   // ---------- sending ----------
 
   Future<void> _send() async {
-    if (_loading) return;
+    if (_loading || _preparing) return;
 
     final text = _ctrl.text.trim();
+    final hasAtt = _pending.isNotEmpty;
 
-    if (text.isEmpty) return;
+    if (text.isEmpty && !hasAtt) return;
 
     if (_listening) {
       setState(() => _listening = false);
       await _speech.stop();
     }
 
-    _ctrl.clear();
+    // Plain text messages keep exactly the old fast path.
+    if (!hasAtt) _ctrl.clear();
 
     _stopRequested = false;
 
@@ -880,17 +1070,30 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (!mounted) return;
 
+    var refs = <AttachmentRef>[];
+
+    if (hasAtt) {
+      final ready = await _prepareAttachments();
+      if (!ready || !mounted) return; // the text and files stay in the box so you can retry
+
+      refs = _pending.map((a) => a.toRef()).toList();
+      _ctrl.clear();
+    }
+
     final chat = _chat;
 
     if (chat.title == kNewChatTitle) {
-      chat.title = _makeChatTitle(text);
+      chat.title = _makeChatTitle(text.isNotEmpty ? text : refs.first.name);
     }
 
     setState(() {
-      chat.msgs.add(Msg(text, true));
+      chat.msgs.add(Msg(text, true, attachments: refs));
+      _pending.clear();
       _loading = true;
       _bot = null;
-      _activity = 'Thinking...';
+      _activity = refs.isEmpty
+          ? 'Thinking...'
+          : 'Analyzing ${refs.length} attachment${refs.length == 1 ? '' : 's'}...';
     });
 
     _scrollDown();
@@ -988,17 +1191,53 @@ class _ChatScreenState extends State<ChatScreen> {
     final ok = chat.msgs.where((m) => !m.isError).toList();
     final recent = ok.length > 20 ? ok.sublist(ok.length - 20) : ok;
 
+    // Content of the files sent in the last two messages that had attachments,
+    // so follow-up questions about them work.
+    final ctxMap = <Msg, List<Map<String, dynamic>>>{};
+    String? bearer;
+
+    final withFiles = <Msg>[];
+    for (var i = recent.length - 1; i >= 0 && withFiles.length < 2; i--) {
+      if (recent[i].mine && recent[i].attachments.isNotEmpty) withFiles.add(recent[i]);
+    }
+
+    if (withFiles.isNotEmpty) {
+      try {
+        bearer = await AttachmentPipeline.accessToken();
+
+        for (final m in withFiles) {
+          ctxMap[m] = await AttachmentPipeline.contextsFor(m.attachments, client: _upClient);
+        }
+      } catch (e) {
+        return Reply(AttachmentPipeline.friendly(e), true);
+      }
+
+      if (_stopRequested) return Reply('', false);
+    }
+
+    final hasAtt = ctxMap.isNotEmpty;
+
+    String textFor(Msg m) {
+      if (m.text.trim().isNotEmpty) return m.text;
+      if (m.attachments.isEmpty) return m.text;
+      if (ctxMap.containsKey(m)) return 'Please analyze the attached file(s).';
+      return '[The user attached: ${m.attachments.map((a) => a.name).join(', ')}]';
+    }
+
     final body = jsonEncode({
       'messages': [
         for (final m in recent)
           {
             'role': m.mine ? 'user' : 'assistant',
-            'text': m.text,
+            'text': textFor(m),
+            if (ctxMap.containsKey(m)) 'attachments': ctxMap[m],
           }
       ],
       'now': now.toIso8601String(),
       'tz': now.timeZoneName,
     });
+
+    final firstWait = Duration(seconds: hasAtt ? 90 : 30);
 
     var lastError = '';
 
@@ -1031,11 +1270,12 @@ class _ChatScreenState extends State<ChatScreen> {
 
         req.headers['Content-Type'] = 'application/json';
         req.headers['x-app-token'] = appToken;
+        if (bearer != null) req.headers['Authorization'] = 'Bearer $bearer';
         req.body = body;
 
-        final res = await requestClient
-            .send(req)
-            .timeout(const Duration(seconds: 30));        if (_stopRequested) {
+        final res = await requestClient.send(req).timeout(firstWait);
+
+        if (_stopRequested) {
           return Reply(full.trim(), false, full.isNotEmpty ? info() : null);
         }
 
@@ -1049,6 +1289,10 @@ class _ChatScreenState extends State<ChatScreen> {
           } catch (_) {}
 
           if (res.statusCode == 401) {
+            if (hasAtt && msg.toLowerCase().contains('login')) {
+              return Reply(msg, true);
+            }
+
             return Reply(
               'The app token does not match the backend. Check lib/config.dart and the APP_TOKEN secret.',
               true,
@@ -1073,7 +1317,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
         await for (final chunk in res.stream
             .transform(utf8.decoder)
-            .timeout(const Duration(seconds: 30))) {
+            .timeout(Duration(seconds: hasAtt ? 60 : 30))) {
           if (_stopRequested) break;
           if (chunk.isEmpty) continue;
 
@@ -1216,13 +1460,24 @@ class _ChatScreenState extends State<ChatScreen> {
             child: GlassBox(
               tint: tint,
               child: m.mine
-                  ? SelectableText(
-                      m.text,
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 15.5,
-                        height: 1.35,
-                      ),
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (m.attachments.isNotEmpty)
+                          MsgAttachments(items: m.attachments, fg: fg),
+                        if (m.attachments.isNotEmpty && m.text.isNotEmpty)
+                          const SizedBox(height: 8),
+                        if (m.text.isNotEmpty)
+                          SelectableText(
+                            m.text,
+                            style: TextStyle(
+                              color: fg,
+                              fontSize: 15.5,
+                              height: 1.35,
+                            ),
+                          ),
+                      ],
                     )
                   : MessageBody(
                       text: m.text,
@@ -1339,92 +1594,131 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // ---------- input bar ----------
+  // Layout:  [ + ]  [ text pill ]  [ Send ]  [ Mic ]
 
   Widget _inputBar() {
     final fg = fgOf(context);
+    final narrow = MediaQuery.of(context).size.width < 360;
+    final btn = narrow ? 38.0 : 42.0;
+    final gap = narrow ? 5.0 : 7.0;
+    final busy = _loading || _preparing;
 
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-        child: Glass(
-          radius: 30,
-          blur: 20,
-          padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
-          child: Row(
-            children: [
-              GlassIconButton(
-                icon: _listening
-                    ? Icons.stop_rounded
-                    : Icons.mic_rounded,
-                size: 40,
-                color:
-                    _listening ? const Color(0xFFFF5252) : null,
-                tip: _listening ? 'Stop listening' : 'Speak',
-                onTap: _toggleMic,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: TextField(
-                  controller: _ctrl,
-                  minLines: 1,
-                  maxLines: 4,
-                  keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.newline,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 16,
-                  ),
-                  cursorColor: fg,
-                  decoration: InputDecoration(
-                    hintText: _listening
-                        ? 'Listening...'
-                        : 'Speak or type...',
-                    hintStyle: TextStyle(
-                      color: fg.withAlpha(130),
-                    ),
-                    border: InputBorder.none,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 10,
-                    ),
+        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 4, narrow ? 8 : 10, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Previews of the chosen files, above the text box.
+            AttachTray(
+              items: _pending,
+              onRemove: _removeAttachment,
+              onRetry: _send,
+            ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                // 1) Plus
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: GlassIconButton(
+                    icon: Icons.add_rounded,
+                    size: btn,
+                    tip: 'Attach',
+                    onTap: busy ? null : _openAttachMenu,
                   ),
                 ),
-              ),
-              const SizedBox(width: 6),
+                SizedBox(width: gap),
 
-              // Send changes to Stop while Zara is responding.
-              Pop(
-                onTap: _loading ? _stopGeneration : _send,
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      colors: _loading
-                          ? const [
-                              Color(0xFFFF5252),
-                              Color(0xFFE53935),
-                            ]
-                          : const [
-                              Color(0xFF6C8CFF),
-                              Color(0xFF8E5CFF),
-                            ],
+                // 2) Text pill
+                Expanded(
+                  child: Glass(
+                    radius: 26,
+                    blur: 20,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: TextField(
+                      controller: _ctrl,
+                      minLines: 1,
+                      maxLines: 4,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 16,
+                      ),
+                      cursorColor: fg,
+                      decoration: InputDecoration(
+                        hintText: _listening
+                            ? 'Listening...'
+                            : _pending.isNotEmpty
+                                ? 'Add a message (optional)...'
+                                : 'Speak or type...',
+                        hintStyle: TextStyle(
+                          color: fg.withAlpha(130),
+                        ),
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 13,
+                        ),
+                      ),
                     ),
                   ),
-                  child: Icon(
-                    _loading
-                        ? Icons.stop_rounded
-                        : Icons.arrow_upward_rounded,
-                    color: Colors.white,
-                    size: 22,
+                ),
+                SizedBox(width: gap),
+
+                // 3) Send (becomes Stop while Zara is working)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Pop(
+                    onTap: _loading
+                        ? _stopGeneration
+                        : _preparing
+                            ? _cancelPreparation
+                            : _send,
+                    child: Container(
+                      width: btn,
+                      height: btn,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          colors: busy
+                              ? const [
+                                  Color(0xFFFF5252),
+                                  Color(0xFFE53935),
+                                ]
+                              : const [
+                                  Color(0xFF6C8CFF),
+                                  Color(0xFF8E5CFF),
+                                ],
+                        ),
+                      ),
+                      child: Icon(
+                        busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
+                SizedBox(width: gap),
+
+                // 4) Microphone
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: GlassIconButton(
+                    icon: _listening ? Icons.stop_rounded : Icons.mic_rounded,
+                    size: btn,
+                    color: _listening ? const Color(0xFFFF5252) : null,
+                    tip: _listening ? 'Stop listening' : 'Speak',
+                    onTap: _toggleMic,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -1725,7 +2019,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok != true) return;
+    final filePaths = [
+      for (final c in await ChatStore.loadAll())
+        for (final m in c.msgs)
+          for (final a in m.attachments)
+            if (a.path != null) a.path!
+    ];
     await ChatStore.clearAll();
+    if (filePaths.isNotEmpty) AttachmentPipeline.deleteRemote(filePaths);
     if (mounted) setState(() => _status = 'All local chats were cleared.');
   }
 

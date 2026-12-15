@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'attachment_models.dart';
+
 const kNewChatTitle = 'New chat';
 
 class Msg {
@@ -11,8 +13,14 @@ class Msg {
   final bool isNotice;
   bool isPinned;
   String? info; // small caption under a reply: model and speed
+  final List<AttachmentRef> attachments; // files sent with this message (metadata only)
   Msg(this.text, this.mine,
-      {this.isError = false, this.isNotice = false, this.isPinned = false, this.info});
+      {this.isError = false,
+      this.isNotice = false,
+      this.isPinned = false,
+      this.info,
+      List<AttachmentRef>? attachments})
+      : attachments = attachments ?? const [];
 
   Map<String, dynamic> toJson() => {
         't': text,
@@ -21,6 +29,7 @@ class Msg {
         'n': isNotice,
         'p': isPinned,
         'i': info,
+        if (attachments.isNotEmpty) 'a': attachments.map((a) => a.toJson()).toList(),
       };
   factory Msg.fromJson(Map<String, dynamic> j) => Msg(
         j['t'] ?? '',
@@ -29,6 +38,12 @@ class Msg {
         isNotice: j['n'] ?? false,
         isPinned: j['p'] ?? false,
         info: j['i'],
+        attachments: j['a'] is List
+            ? (j['a'] as List)
+                .whereType<Map>()
+                .map((e) => AttachmentRef.fromJson(Map<String, dynamic>.from(e)))
+                .toList()
+            : null,
       );
 }
 

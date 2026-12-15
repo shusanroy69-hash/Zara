@@ -26,22 +26,25 @@ class AttachmentPipeline {
 
   static Future<String> accessToken() async {
     final auth = Supabase.instance.client.auth;
-    var session = auth.currentSession;
+    final first = auth.currentSession;
 
-    if (session == null) {
+    if (first == null) {
       throw AttachmentException('You are signed out. Please sign in again.');
     }
 
-    final exp = session.expiresAt; // seconds
+    var token = first.accessToken;
+
+    final exp = first.expiresAt; // seconds
     if (exp != null &&
         exp * 1000 - DateTime.now().millisecondsSinceEpoch < 60000) {
       try {
         final r = await auth.refreshSession();
-        session = r.session ?? session;
+        final fresh = r.session;
+        if (fresh != null) token = fresh.accessToken;
       } catch (_) {}
     }
 
-    return session.accessToken;
+    return token;
   }
 
   static String friendly(Object e) {

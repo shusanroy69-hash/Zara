@@ -13,14 +13,19 @@ class Msg {
   final bool isNotice;
   bool isPinned;
   String? info; // small caption under a reply: model and speed
+  bool check; // show the "please verify" note under this reply (only when relevant)
+  final int ts; // time the message was created (milliseconds); 0 = unknown (old chats)
   final List<AttachmentRef> attachments; // files sent with this message (metadata only)
   Msg(this.text, this.mine,
       {this.isError = false,
       this.isNotice = false,
       this.isPinned = false,
       this.info,
+      this.check = false,
+      int? ts,
       List<AttachmentRef>? attachments})
-      : attachments = attachments ?? const [];
+      : ts = ts ?? DateTime.now().millisecondsSinceEpoch,
+        attachments = attachments ?? const [];
 
   Map<String, dynamic> toJson() => {
         't': text,
@@ -29,6 +34,8 @@ class Msg {
         'n': isNotice,
         'p': isPinned,
         'i': info,
+        'ts': ts,
+        if (check) 'v': true,
         if (attachments.isNotEmpty) 'a': attachments.map((a) => a.toJson()).toList(),
       };
   factory Msg.fromJson(Map<String, dynamic> j) => Msg(
@@ -38,6 +45,8 @@ class Msg {
         isNotice: j['n'] ?? false,
         isPinned: j['p'] ?? false,
         info: j['i'],
+        check: j['v'] == true,
+        ts: j['ts'] is int ? j['ts'] as int : 0,
         attachments: j['a'] is List
             ? (j['a'] as List)
                 .whereType<Map>()

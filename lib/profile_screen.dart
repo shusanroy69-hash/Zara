@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'glass_ui.dart';
 import 'mascot.dart';
@@ -103,6 +104,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     final remote = await ProfileService.refresh();
     if (mounted && remote != null) _fill(remote);
+
+    // Suggest the name from the Google account (the user can edit it).
+    if (mounted && _name.text.isEmpty) {
+      final md = Supabase.instance.client.auth.currentUser?.userMetadata ?? {};
+      final g = (md['full_name'] ?? md['name'] ?? '').toString().trim();
+      if (g.isNotEmpty) _name.text = g;
+    }
 
     if (mounted) setState(() => _loading = false);
   }

@@ -21,3 +21,7 @@ dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - zara_mascot_transparent.png
+    - zara_mascot_normal.png

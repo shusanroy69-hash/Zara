@@ -110,12 +110,13 @@ class AuthGate extends StatelessWidget {
         if (session == null) return const AuthScreen();
 
         final metadata = session.user.userMetadata ?? {};
-        final name = (metadata['full_name'] ?? '').toString().trim();
-        final skipped = metadata['profile_setup_skipped'] == true;
+        final nickname = (metadata['nickname'] ?? '').toString().trim();
+        final skipped = metadata['profile_skipped_v2'] == true;
         final done = metadata['profile_done'] == true;
 
-        // Accounts that already have a name are not interrupted again.
-        if (!done && name.isEmpty && !skipped) {
+        // Google already supplies a name, so the profile is judged by "done",
+        // not by the name. Shown once after login; never again after Save or Skip.
+        if (!done && !skipped && nickname.isEmpty) {
           return const ProfileScreen(setup: true);
         }
 
@@ -271,12 +272,18 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
                             const GoogleGLogo(size: 24),
                           const SizedBox(width: 12),
                           Text(
-                            _busy ? 'Opening Google...' : 'Sign in with Google',
+                            _busy ? 'Opening Google...' : 'Continue with Google',
                             style: const TextStyle(
                               color: Color(0xFF1F1F1F),
                               fontSize: 17.5,
                               fontWeight: FontWeight.w700,
                             ),
+                          ),
+                          const SizedBox(width: 10),
+                          const Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 22,
+                            color: Color(0xFF4285F4),
                           ),
                         ],
                       ),
@@ -2013,6 +2020,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _signOut() async {
     try {
       await Supabase.instance.client.auth.signOut();
+      // Go straight back to the sign-in page instead of staying on Settings.
+      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     } on AuthException catch (e) {
       if (mounted) setState(() => _status = e.message);
     } catch (_) {

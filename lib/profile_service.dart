@@ -115,6 +115,7 @@ class ProfileService {
           'nickname': profile.nickname.trim(),
           'profile_done': true,
           'profile_setup_skipped': false,
+          'profile_skipped_v2': false,
         }),
       );
     } catch (_) {
@@ -124,7 +125,7 @@ class ProfileService {
 
   static Future<void> skip() async {
     await Supabase.instance.client.auth.updateUser(
-      UserAttributes(data: {'profile_setup_skipped': true}),
+      UserAttributes(data: {'profile_skipped_v2': true}),
     );
   }
 

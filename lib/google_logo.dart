@@ -43,11 +43,18 @@ class _GooglePainter extends CustomPainter {
     canvas.save();
     canvas.scale(size.width / 48, size.height / 48);
 
+    const colors = <Color>[
+      Color(0xFFEA4335),
+      Color(0xFF4285F4),
+      Color(0xFFFBBC05),
+      Color(0xFF34A853),
+    ];
+
     for (var i = 0; i < _paths.length; i++) {
       final paint = Paint()
         ..style = PaintingStyle.fill
         ..isAntiAlias = true
-        ..color = Color(int.parse(_googleParts[i][0]));
+        ..color = colors[i];
       canvas.drawPath(_paths[i], paint);
     }
 
@@ -59,7 +66,7 @@ class _GooglePainter extends CustomPainter {
 
   // Small SVG path reader: M m L l H h V v C c Z z (all that the G needs).
   static Path _parse(String d) {
-    final tokens = RegExp(r'[MmLlHhVvCcZz]|-?\d*\.?\d+(?:e-?\d+)?')
+    final tokens = RegExp(r'[MmLlHhVvCcSsZz]|-?\d*\.?\d+(?:e-?\d+)?')
         .allMatches(d)
         .map((m) => m.group(0)!)
         .toList();
@@ -69,7 +76,8 @@ class _GooglePainter extends CustomPainter {
     var cmd = '';
     double x = 0, y = 0, sx = 0, sy = 0;
 
-    double next() => double.parse(tokens[i++]);
+    double lcx = 0, lcy = 0; // last cubic control point (for S / s)
+    double next() => i < tokens.length ? (double.tryParse(tokens[i++]) ?? 0.0) : 0.0;
     bool isCmd(String s) => RegExp(r'^[A-Za-z]$').hasMatch(s);
 
     while (i < tokens.length) {
@@ -124,8 +132,25 @@ class _GooglePainter extends CustomPainter {
           a[5] += y;
         }
         path.cubicTo(a[0], a[1], a[2], a[3], a[4], a[5]);
+        lcx = a[2];
+        lcy = a[3];
         x = a[4];
         y = a[5];
+      } else if (cmd == 'S' || cmd == 's') {
+        final a = List<double>.generate(4, (_) => next());
+        if (cmd == 's') {
+          a[0] += x;
+          a[1] += y;
+          a[2] += x;
+          a[3] += y;
+        }
+        final c1x = 2 * x - lcx;
+        final c1y = 2 * y - lcy;
+        path.cubicTo(c1x, c1y, a[0], a[1], a[2], a[3]);
+        lcx = a[0];
+        lcy = a[1];
+        x = a[2];
+        y = a[3];
       } else {
         break; // unknown command: stop safely
       }

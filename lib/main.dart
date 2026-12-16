@@ -17,6 +17,13 @@ import 'attachment_models.dart';
 import 'attachment_pipeline.dart';
 import 'attachment_service.dart';
 import 'attachment_widgets.dart';
+import 'export_screen.dart';
+import 'google_logo.dart';
+import 'mascot.dart';
+import 'profile_model.dart';
+import 'profile_screen.dart';
+import 'profile_service.dart';
+import 'reliability.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -105,7 +112,12 @@ class AuthGate extends StatelessWidget {
         final metadata = session.user.userMetadata ?? {};
         final name = (metadata['full_name'] ?? '').toString().trim();
         final skipped = metadata['profile_setup_skipped'] == true;
-        if (name.isEmpty && !skipped) return const ProfileSetupScreen();
+        final done = metadata['profile_done'] == true;
+
+        // Accounts that already have a name are not interrupted again.
+        if (!done && name.isEmpty && !skipped) {
+          return const ProfileScreen(setup: true);
+        }
 
         return const ChatScreen();
       },
@@ -113,6 +125,7 @@ class AuthGate extends StatelessWidget {
   }
 }
 
+// Google is the only sign-in method shown.
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
 
@@ -120,97 +133,81 @@ class AuthScreen extends StatefulWidget {
   State<AuthScreen> createState() => _AuthScreenState();
 }
 
-class _AuthScreenState extends State<AuthScreen> {
-  final _email = TextEditingController();
-  final _otp = TextEditingController();
-  bool _codeSent = false;
+class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
   bool _busy = false;
   String _message = '';
+  Timer? _timeout;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void dispose() {
-    _email.dispose();
-    _otp.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _timeout?.cancel();
     super.dispose();
   }
 
-  Future<void> _sendCode() async {
-    final email = _email.text.trim();
-    if (!email.contains('@') || email.length < 5) {
-      setState(() => _message = 'Enter a valid email address.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _message = 'Sending verification code...';
-    });
-    try {
-      await Supabase.instance.client.auth.signInWithOtp(
-        email: email,
-        shouldCreateUser: true,
-      );
-      if (!mounted) return;
-      setState(() {
-        _codeSent = true;
-        _message = 'A verification code has been sent to your email.';
+  // Coming back from the browser without finishing the sign-in (for example the user
+  // pressed back) must free the button again.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _busy) {
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted && _busy) setState(() => _busy = false);
       });
-    } on AuthException catch (e) {
-      if (mounted) setState(() => _message = e.message);
-    } catch (_) {
-      if (mounted) setState(() => _message = 'Could not send the code. Please try again.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _verifyCode() async {
-    final email = _email.text.trim();
-    final token = _otp.text.trim();
-    if (token.isEmpty) {
-      setState(() => _message = 'Enter the verification code from your email.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _message = 'Verifying...';
-    });
-    try {
-      await Supabase.instance.client.auth.verifyOTP(
-        email: email,
-        token: token,
-        type: OtpType.email,
-      );
-    } on AuthException catch (e) {
-      if (mounted) setState(() => _message = e.message);
-    } catch (_) {
-      if (mounted) setState(() => _message = 'Verification failed. Check the code and try again.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _google() async {
+    if (_busy) return; // no repeated taps while signing in
+
     setState(() {
       _busy = true;
-      _message = 'Opening Google sign-in...';
+      _message = '';
     });
+
+    _timeout?.cancel();
+    _timeout = Timer(const Duration(seconds: 45), () {
+      if (mounted && _busy) setState(() => _busy = false);
+    });
+
     try {
-      await Supabase.instance.client.auth.signInWithOAuth(
+      final opened = await Supabase.instance.client.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: 'io.srehub.yourzara://login-callback/',
       );
+
+      if (!opened && mounted) {
+        setState(() {
+          _busy = false;
+          _message = 'Google sign-in could not be opened. Please try again.';
+        });
+      }
     } on AuthException catch (e) {
-      if (mounted) setState(() => _message = e.message);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _message = e.message;
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() => _message = 'Google sign-in could not start. Check OAuth configuration.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _message = 'Google sign-in could not start. Check your internet and try again.';
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final fg = fgOf(context);
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SafeArea(
@@ -218,151 +215,88 @@ class _AuthScreenState extends State<AuthScreen> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(22),
             child: Glass(
-              radius: 30,
+              radius: 32,
               blur: 24,
-              padding: const EdgeInsets.all(22),
+              padding: const EdgeInsets.fromLTRB(22, 30, 22, 22),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(Icons.auto_awesome_rounded, size: 48, color: fg),
-                  const SizedBox(height: 10),
-                  Text('Zara', textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: fg)),
-                  const SizedBox(height: 5),
-                  Text('Sign in to continue', textAlign: TextAlign.center,
-                      style: TextStyle(color: fg.withAlpha(170))),
-                  const SizedBox(height: 22),
-                  _AuthField(controller: _email, label: 'Email address',
-                      keyboardType: TextInputType.emailAddress),
-                  if (_codeSent) ...[
-                    const SizedBox(height: 10),
-                    _AuthField(controller: _otp, label: 'Email verification code',
-                        keyboardType: TextInputType.number),
-                  ],
+                  const Center(child: ZaraMascot(size: 112)),
                   const SizedBox(height: 14),
-                  _AuthButton(
-                    label: _codeSent ? 'Verify and continue' : 'Continue with email',
-                    busy: _busy,
-                    onTap: _codeSent ? _verifyCode : _sendCode,
+                  Text(
+                    'Zara',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: fg),
                   ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _google,
-                    icon: const Icon(Icons.g_mobiledata_rounded, size: 26),
-                    label: const Text('Continue with Google'),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Sign in to continue',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 15, color: fg.withAlpha(180)),
                   ),
-                  if (_codeSent)
-                    TextButton(
-                      onPressed: _busy ? null : () => setState(() {
-                        _codeSent = false;
-                        _otp.clear();
-                        _message = '';
-                      }),
-                      child: const Text('Change email'),
+                  const SizedBox(height: 30),
+
+                  // The one and only sign-in button.
+                  Pop(
+                    onTap: _busy ? null : _google,
+                    child: Container(
+                      height: 58,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(29),
+                        border: Border.all(
+                          color: const Color(0xFF4285F4).withAlpha(210),
+                          width: 1.8,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF4285F4).withAlpha(90),
+                            blurRadius: 22,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_busy)
+                            const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(strokeWidth: 2.4),
+                            )
+                          else
+                            const GoogleGLogo(size: 24),
+                          const SizedBox(width: 12),
+                          Text(
+                            _busy ? 'Opening Google...' : 'Sign in with Google',
+                            style: const TextStyle(
+                              color: Color(0xFF1F1F1F),
+                              fontSize: 17.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  if (_message.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text(_message, textAlign: TextAlign.center,
-                        style: TextStyle(color: fg.withAlpha(190), fontSize: 13)),
-                  ],
-                  const SizedBox(height: 8),
-                  Text('Your account and chats are protected by Supabase authentication.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 11, color: fg.withAlpha(130))),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class ProfileSetupScreen extends StatefulWidget {
-  const ProfileSetupScreen({super.key});
-
-  @override
-  State<ProfileSetupScreen> createState() => _ProfileSetupScreenState();
-}
-
-class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
-  final _name = TextEditingController();
-  final _nickname = TextEditingController();
-  bool _busy = false;
-  String _error = '';
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _nickname.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save({bool skip = false}) async {
-    setState(() {
-      _busy = true;
-      _error = '';
-    });
-    try {
-      final data = <String, dynamic>{
-        'profile_setup_skipped': skip,
-      };
-      if (!skip) {
-        final name = _name.text.trim();
-        if (name.isEmpty) {
-          setState(() => _error = 'Enter your name or choose Skip for now.');
-          return;
-        }
-        data['full_name'] = name;
-        if (_nickname.text.trim().isNotEmpty) {
-          data['nickname'] = _nickname.text.trim();
-        }
-      }
-      await Supabase.instance.client.auth.updateUser(UserAttributes(data: data));
-    } on AuthException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } catch (_) {
-      if (mounted) setState(() => _error = 'Could not save profile details.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final fg = fgOf(context);
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(22),
-            child: Glass(
-              radius: 28,
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text('Set up your profile', style: TextStyle(fontSize: 22,
-                      fontWeight: FontWeight.w800, color: fg)),
-                  const SizedBox(height: 8),
-                  Text('This step is optional. You can skip it for now.',
-                      style: TextStyle(color: fg.withAlpha(170))),
-                  const SizedBox(height: 18),
-                  _AuthField(controller: _name, label: 'Your name'),
-                  const SizedBox(height: 10),
-                  _AuthField(controller: _nickname, label: 'Preferred nickname (optional)'),
-                  const SizedBox(height: 16),
-                  _AuthButton(label: 'Save and continue', busy: _busy,
-                      onTap: () => _save()),
-                  TextButton(
-                    onPressed: _busy ? null : () => _save(skip: true),
-                    child: const Text('Skip for now'),
                   ),
-                  if (_error.isNotEmpty)
-                    Text(_error, style: const TextStyle(color: Colors.redAccent)),
+
+                  if (_message.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      _message,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Color(0xFFFF6B6B), fontSize: 13.5),
+                    ),
+                  ],
+                  const SizedBox(height: 22),
+                  Text(
+                    'Your account and chats are protected by Supabase authentication.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11, color: fg.withAlpha(130)),
+                  ),
                 ],
               ),
             ),
@@ -371,42 +305,6 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
       ),
     );
   }
-}
-
-class _AuthField extends StatelessWidget {
-  final TextEditingController controller;
-  final String label;
-  final TextInputType? keyboardType;
-  const _AuthField({required this.controller, required this.label, this.keyboardType});
-
-  @override
-  Widget build(BuildContext context) => TextField(
-    controller: controller,
-    keyboardType: keyboardType,
-    style: TextStyle(color: fgOf(context)),
-    decoration: InputDecoration(
-      labelText: label,
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-    ),
-  );
-}
-
-class _AuthButton extends StatelessWidget {
-  final String label;
-  final bool busy;
-  final VoidCallback onTap;
-  const _AuthButton({required this.label, required this.busy, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) => FilledButton(
-    onPressed: busy ? null : onTap,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: busy
-          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-          : Text(label),
-    ),
-  );
 }
 
 class SetupRequiredScreen extends StatelessWidget {
@@ -441,8 +339,9 @@ class Reply {
   final String text;
   final bool isError;
   final String? info;
+  final bool verify; // the backend says this answer needs independent checking
 
-  Reply(this.text, this.isError, [this.info]);
+  Reply(this.text, this.isError, [this.info, this.verify = false]);
 }
 
 const _langs = [
@@ -510,6 +409,9 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() => _speaking = null);
       }
     });
+
+    // Load this user's saved profile in the background (used to personalize replies).
+    ProfileService.refresh();
 
     SharedPreferences.getInstance().then((p) {
       if (!mounted) return;
@@ -857,6 +759,30 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  // ---------- settings ----------
+
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
+
+    if (!mounted) return;
+
+    // Chat history may have been cleared in Settings.
+    await _refreshChats();
+
+    if (!mounted || _loading || _preparing) return;
+
+    if (_chat.msgs.isNotEmpty && !_chats.any((c) => c.id == _chat.id)) {
+      setState(() {
+        _chat = Chat(id: ChatStore.newId());
+        _bot = null;
+        _activity = '';
+      });
+    }
+  }
+
   // ---------- attachments (+ button) ----------
 
   void _openAttachMenu() {
@@ -1118,6 +1044,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
 
     final wasStopped = _stopRequested;
+    final warn = !wasStopped && !r.isError && needsVerification(r.text, r.verify);
     setState(() {
       if (wasStopped) {
         // Keep any partial response already streamed into the chat.
@@ -1137,8 +1064,9 @@ class _ChatScreenState extends State<ChatScreen> {
       } else if (_bot != null) {
         _bot!.text = r.text;
         _bot!.info = r.info;
+        _bot!.check = warn;
       } else if (r.text.trim().isNotEmpty) {
-        chat.msgs.add(Msg(r.text, false, info: r.info));
+        chat.msgs.add(Msg(r.text, false, info: r.info, check: warn));
       }
 
       _bot = null;
@@ -1224,7 +1152,11 @@ class _ChatScreenState extends State<ChatScreen> {
       return '[The user attached: ${m.attachments.map((a) => a.name).join(', ')}]';
     }
 
+    // Saved preferences of the signed-in user, so Zara can talk in the way they like.
+    final profile = await ProfileService.promptMap();
+
     final body = jsonEncode({
+      if (profile != null) 'profile': profile,
       'messages': [
         for (final m in recent)
           {
@@ -1250,6 +1182,7 @@ class _ChatScreenState extends State<ChatScreen> {
       int? firstMs;
       var model = 'ai';
       var web = false;
+      var verify = false;
 
       String info() {
         final first =
@@ -1314,6 +1247,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
         model = res.headers['x-model'] ?? 'ai';
         web = (res.headers['x-search'] ?? 'none') != 'none';
+        verify = res.headers['x-verify'] == '1';
 
         await for (final chunk in res.stream
             .transform(utf8.decoder)
@@ -1336,7 +1270,7 @@ class _ChatScreenState extends State<ChatScreen> {
         }
 
         if (full.trim().isNotEmpty) {
-          return Reply(full.trim(), false, info());
+          return Reply(full.trim(), false, info(), verify);
         }
 
         lastError = 'The AI did not return an answer. Please try again.';
@@ -1354,7 +1288,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _http = http.Client();
 
         if (full.trim().isNotEmpty) {
-          return Reply(full.trim(), false, info());
+          return Reply(full.trim(), false, info(), verify);
         }
 
         lastError = e is TimeoutException
@@ -1414,12 +1348,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 GlassIconButton(
                   icon: Icons.settings_outlined,
                   tip: 'Settings',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const SettingsScreen(),
-                    ),
-                  ),
+                  onTap: _openSettings,
                 ),
                 const SizedBox(width: 6),
                 ThemePill(dark: dark, onTap: _toggleTheme),
@@ -1487,8 +1416,8 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ),
 
-        // Reliability note shown below completed AI replies.
-        if (!m.mine && !m.isError && !m.isNotice && !identical(m, _bot))
+        // Reliability note: only under replies that really need it (see reliability.dart).
+        if (m.check && !m.mine && !m.isError && !m.isNotice && !identical(m, _bot))
           Padding(
             padding: const EdgeInsets.only(left: 5, top: 5, bottom: 2),
             child: Text(
@@ -1560,16 +1489,7 @@ class _ChatScreenState extends State<ChatScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          GlassBox(
-            radius: 40,
-            padding: const EdgeInsets.all(20),
-            highlight: true,
-            child: Icon(
-              Icons.auto_awesome_rounded,
-              size: 34,
-              color: fg,
-            ),
-          ),
+          const ZaraMascot(size: 104),
           const SizedBox(height: 16),
           Text(
             "Hi, I'm Zara",
@@ -1594,13 +1514,13 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // ---------- input bar ----------
-  // Layout:  [ + ]  [ text pill ]  [ Send ]  [ Mic ]
+  // Layout:  +  [ text pill ........ mic ]  (send)
 
   Widget _inputBar() {
     final fg = fgOf(context);
     final narrow = MediaQuery.of(context).size.width < 360;
-    final btn = narrow ? 38.0 : 42.0;
-    final gap = narrow ? 5.0 : 7.0;
+    final btn = narrow ? 40.0 : 44.0;
+    final gap = narrow ? 5.0 : 8.0;
     final busy = _loading || _preparing;
 
     return SafeArea(
@@ -1619,49 +1539,24 @@ class _ChatScreenState extends State<ChatScreen> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                // 1) Plus
+                // 1) Plus: outside the pill, far left, quiet.
                 Padding(
                   padding: const EdgeInsets.only(bottom: 3),
-                  child: GlassIconButton(
-                    icon: Icons.add_rounded,
-                    size: btn,
-                    tip: 'Attach',
+                  child: Pop(
                     onTap: busy ? null : _openAttachMenu,
-                  ),
-                ),
-                SizedBox(width: gap),
-
-                // 2) Text pill
-                Expanded(
-                  child: Glass(
-                    radius: 26,
-                    blur: 20,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: TextField(
-                      controller: _ctrl,
-                      minLines: 1,
-                      maxLines: 4,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 16,
-                      ),
-                      cursorColor: fg,
-                      decoration: InputDecoration(
-                        hintText: _listening
-                            ? 'Listening...'
-                            : _pending.isNotEmpty
-                                ? 'Add a message (optional)...'
-                                : 'Speak or type...',
-                        hintStyle: TextStyle(
-                          color: fg.withAlpha(130),
+                    child: Tooltip(
+                      message: 'Attach',
+                      child: Container(
+                        width: btn,
+                        height: btn,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: fg.withAlpha(14),
                         ),
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 13,
+                        child: Icon(
+                          Icons.add_rounded,
+                          size: 26,
+                          color: fg.withAlpha(busy ? 80 : 190),
                         ),
                       ),
                     ),
@@ -1669,7 +1564,69 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 SizedBox(width: gap),
 
-                // 3) Send (becomes Stop while Zara is working)
+                // 2) Glass pill with the microphone INSIDE on the right.
+                Expanded(
+                  child: Glass(
+                    radius: 26,
+                    blur: 20,
+                    padding: const EdgeInsets.only(left: 14, right: 2),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _ctrl,
+                            minLines: 1,
+                            maxLines: 4,
+                            keyboardType: TextInputType.multiline,
+                            textInputAction: TextInputAction.newline,
+                            style: TextStyle(
+                              color: fg,
+                              fontSize: 16,
+                            ),
+                            cursorColor: fg,
+                            decoration: InputDecoration(
+                              hintText: _listening
+                                  ? 'Listening...'
+                                  : _pending.isNotEmpty
+                                      ? 'Add a message (optional)...'
+                                      : 'Type a message...',
+                              hintStyle: TextStyle(
+                                color: fg.withAlpha(130),
+                              ),
+                              border: InputBorder.none,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 0,
+                                vertical: 14,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Pop(
+                          onTap: _toggleMic,
+                          child: Tooltip(
+                            message: _listening ? 'Stop listening' : 'Speak',
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Icon(
+                                _listening ? Icons.stop_rounded : Icons.mic_rounded,
+                                size: 22,
+                                color: _listening
+                                    ? const Color(0xFFFF5252)
+                                    : fg.withAlpha(170),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(width: gap),
+
+                // 3) Send: outside the pill, far right, clearly blue.
+                //    It becomes Stop while Zara is working.
                 Padding(
                   padding: const EdgeInsets.only(bottom: 3),
                   child: Pop(
@@ -1684,36 +1641,33 @@ class _ChatScreenState extends State<ChatScreen> {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
                           colors: busy
                               ? const [
                                   Color(0xFFFF5252),
                                   Color(0xFFE53935),
                                 ]
                               : const [
-                                  Color(0xFF6C8CFF),
-                                  Color(0xFF8E5CFF),
+                                  Color(0xFF3B8CFF),
+                                  Color(0xFF1666F0),
                                 ],
                         ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: (busy ? const Color(0xFFE53935) : const Color(0xFF1666F0))
+                                .withAlpha(110),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
                       ),
                       child: Icon(
                         busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
                         color: Colors.white,
-                        size: 22,
+                        size: 24,
                       ),
                     ),
-                  ),
-                ),
-                SizedBox(width: gap),
-
-                // 4) Microphone
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 3),
-                  child: GlassIconButton(
-                    icon: _listening ? Icons.stop_rounded : Icons.mic_rounded,
-                    size: btn,
-                    color: _listening ? const Color(0xFFFF5252) : null,
-                    tip: _listening ? 'Stop listening' : 'Speak',
-                    onTap: _toggleMic,
                   ),
                 ),
               ],
@@ -2000,34 +1954,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
     'Gallery': Icons.photo_library_outlined,
   };
 
-  Future<void> _exportChats() async {
-    final data = await ChatStore.exportAllJson();
-    await Clipboard.setData(ClipboardData(text: data));
-    if (mounted) setState(() => _status = 'Chat backup JSON copied to clipboard.');
+  ZaraProfile? _profile;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
   }
 
-  Future<void> _clearChats() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Clear all local chats?'),
-        content: const Text('This removes chat history stored on this device. This cannot be undone.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear all')),
+  Future<void> _loadProfile() async {
+    final local = await ProfileService.loadLocal();
+    if (mounted && local != null) setState(() => _profile = local);
+
+    final remote = await ProfileService.refresh();
+    if (mounted && remote != null) setState(() => _profile = remote);
+  }
+
+  Future<void> _editProfile() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const ProfileScreen()),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openExport() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const ChatExportScreen()),
+    );
+  }
+
+  Future<void> _clearAll() async {
+    await confirmAndClearAllChats(context);
+  }
+
+  // One saved detail (hidden when empty).
+  Widget _detail(String label, String value, Color fg) {
+    if (value.trim().isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(label, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(150))),
+          ),
+          Expanded(
+            child: Text(value, style: TextStyle(fontSize: 13.5, color: fg, height: 1.25)),
+          ),
         ],
       ),
     );
-    if (ok != true) return;
-    final filePaths = [
-      for (final c in await ChatStore.loadAll())
-        for (final m in c.msgs)
-          for (final a in m.attachments)
-            if (a.path != null) a.path!
-    ];
-    await ChatStore.clearAll();
-    if (filePaths.isNotEmpty) AttachmentPipeline.deleteRemote(filePaths);
-    if (mounted) setState(() => _status = 'All local chats were cleared.');
   }
 
   Future<void> _signOut() async {
@@ -2158,9 +2138,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Text('Account', style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
                       const SizedBox(height: 6),
                       Text(
-                        (Supabase.instance.client.auth.currentUser?.userMetadata?['full_name'] ??
-                            Supabase.instance.client.auth.currentUser?.userMetadata?['name'] ??
-                            'Zara user').toString(),
+                        (_profile?.fullName.isNotEmpty == true
+                                ? _profile!.fullName
+                                : Supabase.instance.client.auth.currentUser?.userMetadata?['full_name'] ??
+                                    Supabase.instance.client.auth.currentUser?.userMetadata?['name'] ??
+                                    'Zara user')
+                            .toString(),
                         style: TextStyle(fontWeight: FontWeight.w600, color: fg),
                       ),
                       const SizedBox(height: 4),
@@ -2169,21 +2152,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: TextStyle(fontSize: 13, color: fg.withAlpha(170)),
                       ),
                       const SizedBox(height: 12),
+                      if (_profile == null || !_profile!.isComplete && !_profile!.hasOptional)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Text(
+                            'Your profile is not set up yet. Add a few details so Zara can talk to you more naturally.',
+                            style: TextStyle(fontSize: 13, color: fg.withAlpha(170)),
+                          ),
+                        )
+                      else
+                        GlassBox(
+                          radius: 16,
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _detail('Full Name', _profile!.fullName, fg),
+                              _detail('Nickname', _profile!.nickname, fg),
+                              _detail(
+                                'Date of Birth',
+                                _profile!.dob == null ? '' : ZaraProfile.ddmmyyyy(_profile!.dob!),
+                                fg,
+                              ),
+                              _detail('Favorite Game', _profile!.favoriteGame, fg),
+                              _detail('Favorite Food', _profile!.favoriteFood, fg),
+                              _detail('Hobbies', _profile!.hobbies.join(', '), fg),
+                              _detail('Interests', _profile!.interests.join(', '), fg),
+                              _detail('Language', _profile!.language, fg),
+                              _detail('Conversation', _profile!.style, fg),
+                              _detail('Favorite Topics', _profile!.topics.join(', '), fg),
+                              _detail('Personal Goals', _profile!.goals, fg),
+                            ],
+                          ),
+                        ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _editProfile,
+                          icon: const Icon(Icons.edit_rounded),
+                          label: Text(
+                            _profile == null || !_profile!.isComplete
+                                ? 'Set Up Your Profile'
+                                : 'Change Your Details',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
                       Row(
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: _exportChats,
+                              onPressed: _openExport,
                               icon: const Icon(Icons.download_outlined),
-                              label: const Text('Export chats'),
+                              label: const Text('Export Chats'),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: _clearChats,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFFF6B6B),
+                                side: const BorderSide(color: Color(0xFFFF6B6B)),
+                              ),
+                              onPressed: _clearAll,
                               icon: const Icon(Icons.delete_sweep_outlined),
-                              label: const Text('Clear chats'),
+                              label: const Text('Clear All'),
                             ),
                           ),
                         ],

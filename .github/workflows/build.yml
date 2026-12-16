@@ -125,14 +125,14 @@ jobs:
 
       - name: Generate Zara App Icon
         run: |
-          if [ -f logo.png ]; then
+          if [ -f zara_mascot_normal.png ]; then
             flutter pub add --dev flutter_launcher_icons
 
-            printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "logo.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "logo.png"\n' > flutter_launcher_icons.yaml
+            printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "zara_mascot_normal.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "zara_mascot_normal.png"\n  adaptive_icon_foreground_inset: 0\n' > flutter_launcher_icons.yaml
 
             dart run flutter_launcher_icons
           else
-            echo "ERROR: logo.png not found"
+            echo "ERROR: zara_mascot_normal.png not found in the repository root"
             exit 1
           fi
 

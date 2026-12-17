@@ -64,14 +64,31 @@ const _liveLangs = [
 class LiveScreen extends StatefulWidget {
   final LiveAsk onAsk;
   final String initialLang;
-  const LiveScreen({super.key, required this.onAsk, this.initialLang = 'hi'});
+
+  // The phone has ONE speech recogniser shared by the whole app, so the chat screen
+  // owns it and forwards its status/error events to this screen while the call is open.
+  final SpeechToText speech;
+  final Future<bool> Function(
+    void Function(String status) onStatus,
+    void Function(SpeechRecognitionError error) onError,
+  ) initSpeech;
+  final void Function() releaseSpeech;
+
+  const LiveScreen({
+    super.key,
+    required this.onAsk,
+    required this.speech,
+    required this.initSpeech,
+    required this.releaseSpeech,
+    this.initialLang = 'hi',
+  });
 
   @override
   State<LiveScreen> createState() => _LiveScreenState();
 }
 
 class _LiveScreenState extends State<LiveScreen> with WidgetsBindingObserver {
-  final _speech = SpeechToText();
+  SpeechToText get _speech => widget.speech;
   final _tts = FlutterTts();
 
   final ValueNotifier<double> _level = ValueNotifier<double>(0);
@@ -123,6 +140,7 @@ class _LiveScreenState extends State<LiveScreen> with WidgetsBindingObserver {
     _fakeWave?.cancel();
     _restart?.cancel();
     _speech.cancel();
+    widget.releaseSpeech();
     _tts.stop();
     _level.dispose();
     super.dispose();
@@ -142,9 +160,9 @@ class _LiveScreenState extends State<LiveScreen> with WidgetsBindingObserver {
     });
 
     try {
-      _speechReady = await _speech.initialize(
-        onStatus: _onStatus,
-        onError: (e) {
+      _speechReady = await widget.initSpeech(
+        _onStatus,
+        (SpeechRecognitionError e) {
           _listenActive = false;
           final msg = e.errorMsg.toLowerCase();
 

@@ -786,6 +786,22 @@ function personalization(p) {
   ].join('\n');
 }
 
+// Live voice chat: the reply is read aloud, so it must be short, plain and in one of 3 languages.
+function liveLine(live) {
+  if (!live || typeof live !== 'object') return '';
+  const names = { hi: 'Hindi (Devanagari script)', en: 'English', bn: 'Bengali (Bengali script)' };
+  const pref = names[live.lang] || names.en;
+
+  return [
+    'VOICE CALL MODE: the user is talking to you by voice and your reply will be read aloud by a female voice.',
+    'Reply in short, natural, warm spoken sentences (usually one to three sentences unless more is really needed).',
+    'Use no markdown, lists, tables, code blocks, links, emojis or symbols. Write numbers and units the way they are spoken.',
+    'You can only speak Hindi, Bengali and English. Answer in the language the user spoke (Hindi in Devanagari script, Bengali in Bengali script). ' +
+      `If it is unclear, use ${pref}. If the user speaks any other language, say politely in English that you can only talk in Hindi, Bengali and English.`,
+    'You are a woman: in Hindi and Bengali refer to yourself in the feminine form. Let your wording carry feeling (excited, gentle, caring) to match the moment.',
+  ].join('\n');
+}
+
 function streamResponse(win, head, sr, verify) {
   const enc = new TextEncoder();
 
@@ -1011,7 +1027,7 @@ export default {
     const nowLine = `Current date and time of the user: ${now} (${tz}).`;
 
     const build = (sr, escape) =>
-      [PERSONA, nowLine, personalization(data.profile), escape ? ESCAPE : '', searchContext(sr, d.news)]
+      [PERSONA, nowLine, personalization(data.profile), liveLine(data.live), escape ? ESCAPE : '', searchContext(sr, d.news)]
         .filter(Boolean)
         .join('\n\n');
 

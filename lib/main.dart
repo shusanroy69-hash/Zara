@@ -19,6 +19,7 @@ import 'attachment_service.dart';
 import 'attachment_widgets.dart';
 import 'export_screen.dart';
 import 'google_logo.dart';
+import 'live_screen.dart';
 import 'mascot.dart';
 import 'profile_model.dart';
 import 'profile_screen.dart';
@@ -393,6 +394,9 @@ class _ChatScreenState extends State<ChatScreen> {
   Msg? _speaking;
 
   String _micLocale = 'hi_IN';
+  bool _hasText = false; // decides Live icon vs Send arrow
+  bool _liveMode = false;
+  String _liveLang = 'hi';
   String _activity = '';
 
   @override
@@ -417,6 +421,8 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
 
+    _ctrl.addListener(_onTextChanged);
+
     // Load this user's saved profile in the background (used to personalize replies).
     ProfileService.refresh();
 
@@ -429,6 +435,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _ctrl.removeListener(_onTextChanged);
     _http.close();
     _upClient.close();
     _ctrl.dispose();
@@ -764,6 +771,113 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
+  }
+
+  // ---------- live voice chat ----------
+
+  void _onTextChanged() {
+    final h = _ctrl.text.trim().isNotEmpty;
+    if (h != _hasText && mounted) setState(() => _hasText = h);
+  }
+
+  Future<void> _openLive() async {
+    if (_loading || _preparing) return;
+
+    if (_listening) {
+      setState(() => _listening = false);
+      await _speech.stop();
+    }
+    await _stopSpeaking();
+
+    if (!mounted) return;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => LiveScreen(onAsk: _liveAsk, initialLang: _liveLang),
+      ),
+    );
+
+    if (mounted) {
+      setState(() {});
+      _scrollDown();
+    }
+  }
+
+  // One spoken question: it is saved in the same chat, as normal text messages.
+  Future<LiveReply> _liveAsk(
+    String text,
+    String lang,
+    void Function(String) onPartial,
+  ) async {
+    if (_loading || _preparing) {
+      return const LiveReply('Zara is busy. Please wait a moment.', true);
+    }
+
+    _liveLang = lang;
+    _liveMode = true;
+    _stopRequested = false;
+
+    final chat = _chat;
+
+    if (chat.title == kNewChatTitle) {
+      chat.title = _makeChatTitle(text);
+    }
+
+    if (mounted) {
+      setState(() {
+        chat.msgs.add(Msg(text, true));
+        _loading = true;
+        _bot = null;
+        _activity = 'Thinking...';
+      });
+    }
+
+    Reply r;
+    try {
+      r = await _askBackend(chat, (t) {
+        if (!mounted) return;
+
+        setState(() {
+          if (_bot == null) {
+            _bot = Msg(t, false);
+            chat.msgs.add(_bot!);
+          } else {
+            _bot!.text = t;
+          }
+        });
+
+        onPartial(t);
+      });
+    } finally {
+      _liveMode = false;
+    }
+
+    final warn = !r.isError && needsVerification(r.text, r.verify);
+
+    if (mounted) {
+      setState(() {
+        if (r.isError) {
+          chat.msgs.add(Msg(r.text, false, isError: true));
+        } else if (_bot != null) {
+          _bot!.text = r.text;
+          _bot!.info = r.info;
+          _bot!.check = warn;
+        } else if (r.text.trim().isNotEmpty) {
+          chat.msgs.add(Msg(r.text, false, info: r.info, check: warn));
+        }
+
+        _bot = null;
+        _loading = false;
+        _activity = '';
+      });
+    }
+
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+
+    return LiveReply(r.text, r.isError);
   }
 
   // ---------- settings ----------
@@ -1164,6 +1278,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final body = jsonEncode({
       if (profile != null) 'profile': profile,
+      if (_liveMode) 'live': {'lang': _liveLang},
       'messages': [
         for (final m in recent)
           {
@@ -1529,6 +1644,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final btn = narrow ? 40.0 : 44.0;
     final gap = narrow ? 5.0 : 8.0;
     final busy = _loading || _preparing;
+    // Empty box: the button starts a live voice chat. Any text or file: it sends.
+    final showSend = _hasText || _pending.isNotEmpty;
 
     return SafeArea(
       top: false,
@@ -1641,7 +1758,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ? _stopGeneration
                         : _preparing
                             ? _cancelPreparation
-                            : _send,
+                            : (showSend ? _send : _openLive),
                     child: Container(
                       width: btn,
                       height: btn,
@@ -1670,7 +1787,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         ],
                       ),
                       child: Icon(
-                        busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                        busy
+                            ? Icons.stop_rounded
+                            : (showSend ? Icons.arrow_upward_rounded : Icons.graphic_eq_rounded),
                         color: Colors.white,
                         size: 24,
                       ),

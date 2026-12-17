@@ -597,7 +597,7 @@ async function* cfRun(cfg, system, msgs, env, signal) {
   if (t) yield t;
 }
 
-function buildPlan(d, env) {
+function buildPlan(d, env, live) {
   const plan = [];
 
   const gem = (model, o = {}) =>
@@ -625,6 +625,16 @@ function buildPlan(d, env) {
       name: 'openrouter-auto',
       wait,
     });
+
+  // Live voice: fastest first-token path (no thinking); the slower providers stay as backups.
+  if (live && !d.calc && !d.news) {
+    gem(LITE, { wait: 4500, think: false });
+    groq(GROQ_FAST, 'gpt-oss-20b', 4000);
+    cf(CF_FAST, 'gpt-oss-20b', 4500);
+    gem(FLASH, { wait: 8000, think: false });
+    openrouter(7000);
+    return plan;
+  }
 
   if (d.calc) {
     gem(FLASH, { code: true, wait: 16000 });
@@ -796,6 +806,8 @@ function liveLine(live) {
     'VOICE CALL MODE: the user is talking to you by voice and your reply will be read aloud by a female voice.',
     'Reply in short, natural, warm spoken sentences (usually one to three sentences unless more is really needed).',
     'Use no markdown, lists, tables, code blocks, links, emojis or symbols. Write numbers and units the way they are spoken.',
+    'Start the reply with exactly one mood tag in square brackets, chosen from: [normal] [happy] [excited] [curious] [empathetic] [calm] [serious] [sad]. ' +
+      'Pick it from the feeling of the situation (good news: happy or excited; confused user: calm; a hard experience: empathetic; a plain fact question: normal). The tag is never spoken, so write the spoken sentences after it.',
     'You can only speak Hindi, Bengali and English. Answer in the language the user spoke (Hindi in Devanagari script, Bengali in Bengali script). ' +
       `If it is unclear, use ${pref}. If the user speaks any other language, say politely in English that you can only talk in Hindi, Bengali and English.`,
     'You are a woman: in Hindi and Bengali refer to yourself in the feminine form. Let your wording carry feeling (excited, gentle, caring) to match the moment.',
@@ -1033,8 +1045,8 @@ export default {
 
     const answer = (system, dd) =>
       race(
-        buildPlan(dd, env),
-        dd.small ? 1200 : dd.calc ? 6000 : 2500,
+        buildPlan(dd, env, !!data.live),
+        data.live ? 1300 : dd.small ? 1200 : dd.calc ? 6000 : 2500,
         (cfg, signal) =>
           cfg.kind === 'groq'
             ? groqRun(cfg, system, msgs, env, signal)

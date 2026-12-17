@@ -352,6 +352,14 @@ class Reply {
   Reply(this.text, this.isError, [this.info, this.verify = false]);
 }
 
+// Live voice replies start with a mood tag such as [happy]; it is not shown in the chat.
+String stripLiveTag(String t) => t
+    .replaceFirst(
+      RegExp(r'^\s*\[(normal|happy|excited|curious|empathetic|calm|serious|sad)\]\s*', caseSensitive: false),
+      '',
+    )
+    .replaceFirst(RegExp(r'^\s*\[[a-zA-Z]{0,10}$'), '');
+
 const _langs = [
   ['English', 'en_IN'],
   ['हिंदी', 'hi_IN'],
@@ -840,11 +848,12 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!mounted) return;
 
         setState(() {
+          final shown = stripLiveTag(t);
           if (_bot == null) {
-            _bot = Msg(t, false);
+            _bot = Msg(shown, false);
             chat.msgs.add(_bot!);
           } else {
-            _bot!.text = t;
+            _bot!.text = shown;
           }
         });
 
@@ -854,18 +863,19 @@ class _ChatScreenState extends State<ChatScreen> {
       _liveMode = false;
     }
 
-    final warn = !r.isError && needsVerification(r.text, r.verify);
+    final spoken = stripLiveTag(r.text);
+    final warn = !r.isError && needsVerification(spoken, r.verify);
 
     if (mounted) {
       setState(() {
         if (r.isError) {
           chat.msgs.add(Msg(r.text, false, isError: true));
         } else if (_bot != null) {
-          _bot!.text = r.text;
+          _bot!.text = spoken;
           _bot!.info = r.info;
           _bot!.check = warn;
-        } else if (r.text.trim().isNotEmpty) {
-          chat.msgs.add(Msg(r.text, false, info: r.info, check: warn));
+        } else if (spoken.trim().isNotEmpty) {
+          chat.msgs.add(Msg(spoken, false, info: r.info, check: warn));
         }
 
         _bot = null;
@@ -1238,7 +1248,9 @@ class _ChatScreenState extends State<ChatScreen> {
     final now = DateTime.now();
 
     final ok = chat.msgs.where((m) => !m.isError).toList();
-    final recent = ok.length > 20 ? ok.sublist(ok.length - 20) : ok;
+    // A live call only needs the latest turns: smaller request, faster answer.
+    final cap = _liveMode ? 10 : 20;
+    final recent = ok.length > cap ? ok.sublist(ok.length - cap) : ok;
 
     // Content of the files sent in the last two messages that had attachments,
     // so follow-up questions about them work.

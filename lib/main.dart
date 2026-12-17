@@ -402,6 +402,8 @@ class _ChatScreenState extends State<ChatScreen> {
   Msg? _speaking;
 
   String _micLocale = 'hi_IN';
+  void Function(String)? _liveStatusHook;
+  void Function(SpeechRecognitionError)? _liveErrorHook;
   bool _hasText = false; // decides Live icon vs Send arrow
   bool _liveMode = false;
   String _liveLang = 'hi';
@@ -651,6 +653,12 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _initSpeech() async {
     _speechReady = await _speech.initialize(
       onStatus: (s) {
+        // While a live call is open it handles the recogniser events itself.
+        if (_liveStatusHook != null) {
+          _liveStatusHook!(s);
+          return;
+        }
+
         // Listening stops automatically after a pause.
         // Recognized text stays in the input box; it is NOT sent.
         if (s == 'done' || s == 'notListening') {
@@ -659,7 +667,12 @@ class _ChatScreenState extends State<ChatScreen> {
           }
         }
       },
-      onError: (_) {
+      onError: (e) {
+        if (_liveErrorHook != null) {
+          _liveErrorHook!(e);
+          return;
+        }
+
         if (mounted) {
           setState(() => _listening = false);
           _note('Speech recognition stopped. Please try again.');
@@ -803,7 +816,21 @@ class _ChatScreenState extends State<ChatScreen> {
       context,
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => LiveScreen(onAsk: _liveAsk, initialLang: _liveLang),
+        builder: (_) => LiveScreen(
+          onAsk: _liveAsk,
+          initialLang: _liveLang,
+          speech: _speech,
+          initSpeech: (onStatus, onError) async {
+            _liveStatusHook = onStatus;
+            _liveErrorHook = onError;
+            if (!_speechReady) await _initSpeech();
+            return _speechReady;
+          },
+          releaseSpeech: () {
+            _liveStatusHook = null;
+            _liveErrorHook = null;
+          },
+        ),
       ),
     );
 

@@ -25,6 +25,26 @@ typedef LiveAsk = Future<LiveReply> Function(
 
 enum _Phase { starting, listening, thinking, speaking }
 
+// The mood tag the backend puts at the start of a reply, e.g. "[happy] ...".
+final RegExp _moodRe = RegExp(
+  r'^\s*\[(normal|happy|excited|curious|empathetic|calm|serious|sad)\]\s*',
+  caseSensitive: false,
+);
+
+// Supported voice controls only (speech rate and pitch). This changes the delivery a little;
+// it is not a full emotional voice.
+const _moodVoice = <String, List<double>>{
+  // mood: [pitch, rate]
+  'normal': [1.10, 0.50],
+  'happy': [1.20, 0.52],
+  'excited': [1.25, 0.56],
+  'curious': [1.17, 0.50],
+  'empathetic': [1.04, 0.44],
+  'calm': [1.05, 0.45],
+  'serious': [1.00, 0.47],
+  'sad': [1.00, 0.42],
+};
+
 class _LiveLang {
   final String code; // sent to the backend
   final String label;
@@ -50,7 +70,7 @@ class LiveScreen extends StatefulWidget {
   State<LiveScreen> createState() => _LiveScreenState();
 }
 
-class _LiveScreenState extends State<LiveScreen> {
+class _LiveScreenState extends State<LiveScreen> with WidgetsBindingObserver {
   final _speech = SpeechToText();
   final _tts = FlutterTts();
 
@@ -73,7 +93,6 @@ class _LiveScreenState extends State<LiveScreen> {
   int _turn = 0; // changes on every new question, so old answers can be ignored
   Timer? _fakeWave;
   Timer? _restart;
-  final _rand = math.Random();
 
   // Reply speaking queue.
   final List<String> _queue = [];
@@ -82,18 +101,25 @@ class _LiveScreenState extends State<LiveScreen> {
   bool _pumping = false;
   DateTime _speakStart = DateTime.now();
 
+  String _emotion = 'normal';
+  bool _speakerOn = true;
+  bool _paused = false; // app is in the background
+  int _errCount = 0;
+
   String _voiceLang = '';
   Map<String, String>? _voice;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _boot();
   }
 
   @override
   void dispose() {
     _closed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _fakeWave?.cancel();
     _restart?.cancel();
     _speech.cancel();
@@ -107,12 +133,39 @@ class _LiveScreenState extends State<LiveScreen> {
       await _tts.awaitSpeakCompletion(true);
     } catch (_) {}
 
+    // Zara's wave follows the words as the phone speaks them.
+    _tts.setProgressHandler((text, start, end, word) {
+      if (_phase != _Phase.speaking || !_speakerOn) return;
+      final len = (end - start).clamp(1, 14);
+      final kick = (0.4 + len / 18).clamp(0.0, 1.0).toDouble();
+      if (kick > _level.value) _level.value = kick;
+    });
+
     try {
       _speechReady = await _speech.initialize(
         onStatus: _onStatus,
-        onError: (_) {
+        onError: (e) {
           _listenActive = false;
-          _scheduleListen(const Duration(milliseconds: 700));
+          final msg = e.errorMsg.toLowerCase();
+
+          if (msg.contains('permission')) {
+            if (mounted) {
+              setState(() {
+                _phase = _Phase.starting;
+                _error = 'Microphone permission is needed. Allow it in the phone settings and try again.';
+              });
+            }
+            return;
+          }
+
+          // "no match" / "speech timeout" are normal silences; anything else is counted.
+          if (!msg.contains('no_match') && !msg.contains('speech_timeout')) {
+            _errCount++;
+            if (_errCount >= 4 && mounted) {
+              setState(() => _error = 'Connection problem. Reconnecting...');
+            }
+          }
+          _scheduleListen(Duration(milliseconds: _errCount >= 4 ? 2000 : 700));
         },
       );
     } catch (_) {
@@ -145,7 +198,7 @@ class _LiveScreenState extends State<LiveScreen> {
   void _scheduleListen(Duration d) {
     _restart?.cancel();
     _restart = Timer(d, () {
-      if (!_closed && mounted && !_muted && _phase == _Phase.listening) _listen();
+      if (!_closed && mounted && !_muted && !_paused && _phase == _Phase.listening) _listen();
     });
   }
 
@@ -162,7 +215,7 @@ class _LiveScreenState extends State<LiveScreen> {
       await _speech.listen(
         localeId: _lang.locale,
         listenFor: const Duration(seconds: 40),
-        pauseFor: const Duration(seconds: 2),
+        pauseFor: const Duration(milliseconds: 1400),
         onSoundLevelChange: (lv) {
           // Android reports roughly -2 .. 10.
           final n = ((lv + 2) / 12).clamp(0.0, 1.0).toDouble();
@@ -174,6 +227,8 @@ class _LiveScreenState extends State<LiveScreen> {
 
           final words = r.recognizedWords.trim();
           if (words.isEmpty) return;
+          _errCount = 0;
+          if (_error.startsWith('Connection problem')) setState(() => _error = '');
 
           // You started talking while Zara was speaking: she stops and listens.
           if (_phase == _Phase.speaking) {
@@ -252,7 +307,16 @@ class _LiveScreenState extends State<LiveScreen> {
   // Cuts the streaming reply into sentences and speaks each as soon as it is complete,
   // so the voice starts before the whole answer has arrived.
   void _feed(String full, bool done) {
-    final cleaned = _speakable(full);
+    var raw = full;
+    final mood = _moodRe.firstMatch(raw);
+    if (mood != null) {
+      _emotion = mood.group(1)!.toLowerCase();
+      raw = raw.substring(mood.end);
+    } else if (!done && RegExp(r'^\s*\[[a-zA-Z]{0,10}$').hasMatch(raw)) {
+      return; // the tag is still arriving
+    }
+
+    final cleaned = _speakable(raw);
     if (cleaned.length < _fedChars) _fedChars = 0;
 
     final fresh = cleaned.substring(_fedChars);
@@ -339,20 +403,29 @@ class _LiveScreenState extends State<LiveScreen> {
     await _prepareVoice(lang);
 
     // A little life in the voice: questions lift, exclamations are brighter.
-    var pitch = 1.12;
-    var rate = 0.5;
-    if (s.contains('!')) {
-      pitch = 1.22;
-      rate = 0.54;
-    } else if (s.contains('?')) {
-      pitch = 1.18;
+    final base = _moodVoice[_emotion] ?? _moodVoice['normal']!;
+    var pitch = base[0];
+    var rate = base[1];
+    if (s.contains('!')) pitch += 0.04;
+    if (s.contains('?')) pitch += 0.03;
+    pitch = pitch.clamp(0.9, 1.3).toDouble();
+    rate = rate.clamp(0.38, 0.6).toDouble();
+
+    if (!_speakerOn) {
+      // Speaker muted: the words still appear on screen, with a short natural pause.
+      await Future<void>.delayed(Duration(milliseconds: 300 + s.length * 28));
+      return;
     }
 
     try {
       await _tts.setPitch(pitch);
       await _tts.setSpeechRate(rate);
       await _tts.speak(s);
-    } catch (_) {}
+    } catch (_) {
+      if (mounted && _error.isEmpty) {
+        setState(() => _error = 'The phone could not play the voice. Check the text-to-speech settings.');
+      }
+    }
   }
 
   // Zara answers in the language of the text (script), falling back to the chosen one.
@@ -429,12 +502,10 @@ class _LiveScreenState extends State<LiveScreen> {
   }
 
   void _startFakeWave() {
+    // The word events raise the level; this timer lets it fall back, so pauses look calm.
     _fakeWave?.cancel();
-    var t = 0.0;
-    _fakeWave = Timer.periodic(const Duration(milliseconds: 90), (_) {
-      t += 0.35;
-      final v = 0.35 + 0.3 * math.sin(t).abs() + 0.3 * _rand.nextDouble();
-      _level.value = v.clamp(0.1, 1.0).toDouble();
+    _fakeWave = Timer.periodic(const Duration(milliseconds: 60), (_) {
+      _level.value = _level.value * 0.82;
     });
   }
 
@@ -457,6 +528,35 @@ class _LiveScreenState extends State<LiveScreen> {
       setState(() => _muted = true);
       _level.value = 0;
       await _stopListening();
+    }
+  }
+
+  Future<void> _toggleSpeaker() async {
+    final on = !_speakerOn;
+    setState(() => _speakerOn = on);
+    try {
+      await _tts.setVolume(on ? 1.0 : 0.0);
+      if (!on) await _tts.stop();
+    } catch (_) {}
+    if (!on) _level.value = 0;
+  }
+
+  // Background: stop the microphone and the voice; foreground: carry on listening.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_closed) return;
+
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      if (_paused) return;
+      _paused = true;
+      _turn++;
+      _queue.clear();
+      _stopListening();
+      _stopSpeakingNow();
+      if (mounted) setState(() => _phase = _Phase.listening);
+    } else if (state == AppLifecycleState.resumed && _paused) {
+      _paused = false;
+      _scheduleListen(const Duration(milliseconds: 500));
     }
   }
 
@@ -493,6 +593,7 @@ class _LiveScreenState extends State<LiveScreen> {
   String get _status {
     if (_error.isNotEmpty && _phase == _Phase.starting) return _error;
     if (_muted) return 'Microphone is muted';
+    if (_error.startsWith('Connection problem')) return 'Reconnecting...';
     switch (_phase) {
       case _Phase.starting:
         return 'Connecting...';
@@ -642,7 +743,28 @@ class _LiveScreenState extends State<LiveScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 36),
+                  const SizedBox(width: 22),
+                  Pop(
+                    onTap: _toggleSpeaker,
+                    child: Tooltip(
+                      message: _speakerOn ? 'Mute Zara' : 'Unmute Zara',
+                      child: Container(
+                        width: 66,
+                        height: 66,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _speakerOn ? fg.withAlpha(24) : Colors.white,
+                          border: Border.all(color: fg.withAlpha(60)),
+                        ),
+                        child: Icon(
+                          _speakerOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                          size: 30,
+                          color: _speakerOn ? fg : const Color(0xFF1F1F1F),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 22),
                   Pop(
                     onTap: _close,
                     child: Tooltip(

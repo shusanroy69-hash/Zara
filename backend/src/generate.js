@@ -365,26 +365,31 @@ async function runHorde(env, prompt, aspect, send, isAlive) {
 // Photo editing (free): Stable Diffusion 1.5 image-to-image. It re-imagines the photo guided by the text.
 // Low strength keeps the photo almost the same (style / realism changes); high strength changes more.
 async function runImg2Img(env, srcB64, prompt, strength) {
-  const base = {
-    prompt: prompt.slice(0, 1000),
-    negative_prompt: NEG,
-    strength,
-    guidance: 7.5,
-    num_steps: 20,
-  };
-  let out;
-  try {
-    out = await env.AI.run(IMG2IMG, { ...base, image_b64: srcB64 });
-  } catch (e) {
-    if (isQuotaError(e)) throw e;
-    const bin = atob(srcB64);
-    const arr = new Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    out = await env.AI.run(IMG2IMG, { ...base, image: arr });
+  const bin = atob(srcB64);
+  const arr = new Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+
+  const p = prompt.slice(0, 1000);
+  const variants = [
+    { prompt: p, negative_prompt: NEG, image_b64: srcB64, strength, guidance: 7.5, num_steps: 20 },
+    { prompt: p, negative_prompt: NEG, image: arr, strength, guidance: 7.5, num_steps: 20 },
+    { prompt: p, image_b64: srcB64, strength },
+    { prompt: p, image: arr, strength },
+  ];
+
+  let lastErr = null;
+  for (const input of variants) {
+    try {
+      const out = await env.AI.run(IMG2IMG, input);
+      const bytes = await toBytes(out);
+      if (bytes.length < 1000) throw new Error('image too small');
+      return bytes;
+    } catch (e) {
+      if (isQuotaError(e)) throw e;
+      lastErr = e;
+    }
   }
-  const bytes = await toBytes(out);
-  if (bytes.length < 1000) throw new Error('image too small');
-  return bytes;
+  throw lastErr || new Error('img2img failed');
 }
 
 const IMG_SYSTEM = [
@@ -443,6 +448,7 @@ export async function handleImage(request, env, user) {
     let bytes = null;
     let model = '';
     let quotaHits = 0;
+    let lastErr = '';
 
     const steps = [];
     if (srcB64) {
@@ -469,6 +475,7 @@ export async function handleImage(request, env, user) {
       } catch (e) {
         if (String(e?.message) === 'cancelled') return;
         if (isQuotaError(e)) quotaHits++;
+        lastErr = String(e?.message || e || '').slice(0, 200);
         tried.push(name);
       }
     }
@@ -479,6 +486,12 @@ export async function handleImage(request, env, user) {
           e: 'error',
           code: 'quota',
           msg: 'The free image quota is used up for now. It resets daily (about 00:00 UTC). Please try again later.',
+        });
+      } else if (srcB64) {
+        await send({
+          e: 'error',
+          code: 'failed',
+          msg: 'The photo edit could not be completed' + (lastErr ? ' (' + lastErr + ')' : '') + '. Please try a different photo or wording.',
         });
       } else {
         await send({

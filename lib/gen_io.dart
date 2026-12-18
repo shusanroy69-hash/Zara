@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -46,6 +48,37 @@ class GenIO {
       final f = File(path);
       if (!await f.exists()) return null;
       return await f.readAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Shrinks a photo to at most 512 px on the long side (sizes divisible by 8) for the free
+  // photo-edit model, and returns PNG bytes. Returns null if the file cannot be read.
+  static Future<Uint8List?> prepareEditImage(String path) async {
+    try {
+      final bytes = await File(path).readAsBytes();
+
+      final c0 = await ui.instantiateImageCodec(bytes);
+      final f0 = await c0.getNextFrame();
+      final w = f0.image.width;
+      final h = f0.image.height;
+      f0.image.dispose();
+      c0.dispose();
+
+      final scale = math.min(1.0, 512 / math.max(w, h));
+      var tw = ((w * scale) / 8).round() * 8;
+      var th = ((h * scale) / 8).round() * 8;
+      if (tw < 64) tw = 64;
+      if (th < 64) th = 64;
+
+      final c = await ui.instantiateImageCodec(bytes, targetWidth: tw, targetHeight: th);
+      final f = await c.getNextFrame();
+      final data = await f.image.toByteData(format: ui.ImageByteFormat.png);
+      f.image.dispose();
+      c.dispose();
+
+      return data?.buffer.asUint8List();
     } catch (_) {
       return null;
     }

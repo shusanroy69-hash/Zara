@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1021,17 +1023,46 @@ class _ChatScreenState extends State<ChatScreen> {
 
     var refs = <AttachmentRef>[];
 
-    if (hasAtt) {
+    // One attached photo + a sentence that may be an edit request ("make it realistic"):
+    // ask the router first, so the photo is edited instead of being uploaded for analysis.
+    Map<String, dynamic>? editRoute;
+    Uint8List? editSource;
+    String? editSrcPath;
+
+    final lastPath = _lastGenImagePath();
+    final oneImage = hasAtt && _pending.length == 1 && _pending.first.kind == AttachKind.image;
+
+    if (oneImage && GenIntent.maybe(text, hasImage: true, hasLast: lastPath != null)) {
+      setState(() => _preparing = true);
+      final r0 = await GenService.route(
+        _http,
+        text,
+        hasImage: true,
+        hasLast: lastPath != null,
+        context: _routeContext(_chat),
+      );
+      if (mounted) setState(() => _preparing = false);
+      if (!mounted) return;
+
+      if (r0 != null && r0['action'] == 'image_edit') {
+        editSrcPath = _pending.first.path;
+        editSource = await GenIO.prepareEditImage(editSrcPath);
+        if (editSource != null) editRoute = r0;
+      }
+    }
+
+    if (hasAtt && editRoute == null) {
       final ready = await _prepareAttachments();
       if (!ready || !mounted) return; // the text and files stay in the box so you can retry
 
       refs = _pending.map((a) => a.toRef()).toList();
       _ctrl.clear();
+    } else if (hasAtt) {
+      refs = _pending.map((a) => a.toRef()).toList();
+      _ctrl.clear();
     }
 
     final chat = _chat;
-
-    final genKind = refs.isEmpty ? GenIntent.detect(text) : GenKind.none;
 
     if (chat.title == kNewChatTitle) {
       chat.title = _makeChatTitle(text.isNotEmpty ? text : refs.first.name);
@@ -1049,9 +1080,92 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _scrollDown();
 
-    if (genKind != GenKind.none) {
-      await _runGeneration(chat, text, genKind);
+    // Photo edit decided before upload
+    if (editRoute != null && editSource != null) {
+      await _runGeneration(
+        chat,
+        (editRoute['prompt'] ?? text).toString(),
+        GenKind.image,
+        aspect: (editRoute['aspect'] ?? 'square').toString(),
+        source: editSource,
+        sourcePath: editSrcPath,
+        strength: (editRoute['strength'] is num) ? (editRoute['strength'] as num).toDouble() : 0.55,
+      );
       return;
+    }
+
+    // Plain message: let the AI router understand what is wanted (picture, file, edit, or just chat).
+    if (refs.isEmpty) {
+      final hasLast = lastPath != null;
+      GenKind genKind = GenKind.none;
+      var genPrompt = text;
+      var genAspect = 'square';
+      var genStrength = 0.55;
+      Uint8List? genSource;
+      String? genSrcPath;
+
+      if (GenIntent.maybe(text, hasImage: false, hasLast: hasLast)) {
+        final r = await GenService.route(
+          _http,
+          text,
+          hasImage: false,
+          hasLast: hasLast,
+          context: _routeContext(chat),
+        );
+
+        if (!mounted) return;
+
+        if (_stopRequested) {
+          setState(() {
+            chat.msgs.add(Msg(
+              'You stopped this response. No further response was generated.',
+              false,
+              isNotice: true,
+            ));
+            _loading = false;
+            _activity = '';
+          });
+          _stopRequested = false;
+          await ChatStore.save(chat);
+          return;
+        }
+
+        if (r != null) {
+          final action = (r['action'] ?? 'chat').toString();
+          genAspect = (r['aspect'] ?? 'square').toString();
+          if (r['strength'] is num) genStrength = (r['strength'] as num).toDouble();
+
+          if (action == 'image') {
+            genKind = GenKind.image;
+            genPrompt = (r['prompt'] ?? text).toString();
+          } else if (action == 'image_edit' && lastPath != null) {
+            genSource = await GenIO.prepareEditImage(lastPath);
+            if (genSource != null) {
+              genKind = GenKind.image;
+              genSrcPath = lastPath;
+              genPrompt = (r['prompt'] ?? text).toString();
+            }
+          } else if (action == 'file') {
+            genKind = GenKind.file;
+          }
+        } else {
+          // The router could not be reached: fall back to the simple keyword check.
+          genKind = GenIntent.detect(text);
+        }
+      }
+
+      if (genKind != GenKind.none) {
+        await _runGeneration(
+          chat,
+          genKind == GenKind.file ? text : genPrompt,
+          genKind,
+          aspect: genAspect,
+          source: genSource,
+          sourcePath: genSrcPath,
+          strength: genStrength,
+        );
+        return;
+      }
     }
 
     // Ask the server (in parallel) whether this message really needs a web search,
@@ -1138,14 +1252,43 @@ class _ChatScreenState extends State<ChatScreen> {
 
   String _aspectName(double a) => a > 1.2 ? 'wide' : a < 0.8 ? 'tall' : 'square';
 
-  Future<void> _runGeneration(Chat chat, String text, GenKind kind) async {
+  String _routeContext(Chat chat) {
+    final recent = chat.msgs.where((m) => !m.isError && !m.isNotice && m.text.trim().isNotEmpty).toList();
+    final tail = recent.length > 5 ? recent.sublist(recent.length - 5) : recent;
+    return tail
+        .map((m) => '${m.mine ? 'User' : 'Zara'}: ${m.text.length > 400 ? m.text.substring(0, 400) : m.text}')
+        .join('\n');
+  }
+
+  // The most recent image Zara generated in this chat that is still on the phone.
+  String? _lastGenImagePath() {
+    for (var i = _chat.msgs.length - 1; i >= 0; i--) {
+      for (final g in _chat.msgs[i].gen) {
+        if (g['k'] == 'img' && g['path'] != null) {
+          final p = g['path'].toString();
+          if (File(p).existsSync()) return p;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _runGeneration(
+    Chat chat,
+    String text,
+    GenKind kind, {
+    String aspect = '',
+    Uint8List? source,
+    String? sourcePath,
+    double strength = 0.55,
+  }) async {
     final isImage = kind == GenKind.image;
 
     setState(() {
       _genKind = isImage ? 'image' : 'file';
       _genStatus = isImage ? 'Preparing Image' : 'Preparing Content';
       _genDetail = '';
-      _genAspect = isImage ? _aspectFor(text) : 1;
+      _genAspect = !isImage ? 1 : aspect == 'wide' ? 16 / 9 : aspect == 'tall' ? 9 / 16 : aspect == 'square' ? 1 : _aspectFor(text);
       _fileJobs = [];
       _activity = _genStatus;
     });
@@ -1156,7 +1299,9 @@ class _ChatScreenState extends State<ChatScreen> {
     Msg? out;
 
     try {
-      out = isImage ? await _genImage(client, text) : await _genFiles(chat, client, text);
+      out = isImage
+          ? await _genImage(client, text, source: source, sourcePath: sourcePath, strength: strength)
+          : await _genFiles(chat, client, text);
     } catch (_) {
       if (!_stopRequested) {
         out = Msg(
@@ -1164,7 +1309,14 @@ class _ChatScreenState extends State<ChatScreen> {
           false,
           isError: true,
           gen: [
-            {'k': 'retry', 'kind': isImage ? 'image' : 'file', 'req': text}
+            {
+              'k': 'retry',
+              'kind': isImage ? 'image' : 'file',
+              'req': text,
+              if (sourcePath != null) 'src': sourcePath,
+              'strength': strength,
+              'aspect': _aspectName(_genAspect),
+            }
           ],
         );
       }
@@ -1201,19 +1353,39 @@ class _ChatScreenState extends State<ChatScreen> {
     _stopRequested = false;
   }
 
-  Msg _genError(String text, String kind, String req) => Msg(
+  Msg _genError(String text, String kind, String req, {String? src, double strength = 0.55}) => Msg(
         text,
         false,
         isError: true,
         gen: [
-          {'k': 'retry', 'kind': kind, 'req': req}
+          {
+            'k': 'retry',
+            'kind': kind,
+            'req': req,
+            if (src != null) 'src': src,
+            'strength': strength,
+            'aspect': _aspectName(_genAspect),
+          }
         ],
       );
 
-  Future<Msg> _genImage(http.Client client, String text) async {
+  Future<Msg> _genImage(
+    http.Client client,
+    String text, {
+    Uint8List? source,
+    String? sourcePath,
+    double strength = 0.55,
+  }) async {
     final aspect = _aspectName(_genAspect);
 
-    await for (final ev in GenService.stream(client, '/generate/image', {'prompt': text, 'aspect': aspect})) {
+    final body = <String, dynamic>{
+      'prompt': text,
+      'aspect': aspect,
+      if (source != null) 'image_b64': base64Encode(source),
+      if (source != null) 'strength': strength,
+    };
+
+    await for (final ev in GenService.stream(client, '/generate/image', body)) {
       if (_stopRequested) break;
       if (!mounted) break;
 
@@ -1251,11 +1423,11 @@ class _ChatScreenState extends State<ChatScreen> {
       } else if (e == 'error') {
         final code = (ev['code'] ?? 'failed').toString();
         final msg = (ev['msg'] ?? 'Image generation failed.').toString();
-        return code == 'blocked' ? Msg(msg, false, isError: true) : _genError(msg, 'image', text);
+        return code == 'blocked' ? Msg(msg, false, isError: true) : _genError(msg, 'image', text, src: sourcePath, strength: strength);
       }
     }
 
-    return _genError('The image could not be generated. Please try again.', 'image', text);
+    return _genError('The image could not be generated. Please try again.', 'image', text, src: sourcePath, strength: strength);
   }
 
   Future<Msg> _genFiles(Chat chat, http.Client client, String text) async {
@@ -1349,8 +1521,15 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Future<void> _retryGeneration(Msg m, String kind, String req) async {
+  Future<void> _retryGeneration(Msg m, String kind, String req, {Map<String, dynamic>? extra}) async {
     if (_loading || _preparing) return;
+
+    Uint8List? source;
+    final src = extra?['src']?.toString();
+    if (src != null && src.isNotEmpty) {
+      source = await GenIO.prepareEditImage(src);
+      if (!mounted) return;
+    }
 
     final chat = _chat;
 
@@ -1362,7 +1541,15 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _stopRequested = false;
 
-    await _runGeneration(chat, req, kind == 'image' ? GenKind.image : GenKind.file);
+    await _runGeneration(
+      chat,
+      req,
+      kind == 'image' ? GenKind.image : GenKind.file,
+      aspect: (extra?['aspect'] ?? '').toString(),
+      source: source,
+      sourcePath: source == null ? null : src,
+      strength: (extra?['strength'] is num) ? (extra!['strength'] as num).toDouble() : 0.55,
+    );
   }
 
   void _openImage(String path) {
@@ -1414,7 +1601,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ));
       } else if (g['k'] == 'retry') {
         parts.add(OutlinedButton.icon(
-          onPressed: (_loading || _preparing) ? null : () => _retryGeneration(m, (g['kind'] ?? 'file').toString(), (g['req'] ?? '').toString()),
+          onPressed: (_loading || _preparing) ? null : () => _retryGeneration(m, (g['kind'] ?? 'file').toString(), (g['req'] ?? '').toString(), extra: g),
           icon: const Icon(Icons.refresh_rounded, size: 18),
           label: const Text('Retry'),
         ));

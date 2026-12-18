@@ -1,5 +1,5 @@
 import { authUser, handleProcess, buildAttachContents, ATTACH_SYSTEM } from './attachments.js';
-import { handleImage, handleFilePlan } from './generate.js';
+import { handleImage, handleFilePlan, handleRoute } from './generate.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -896,6 +896,12 @@ export default {
 
     // Tells the app what the chat endpoint is about to do (same rules as /chat), so the
     // live activity label is exact: "Searching the Web" only when a search will really run.
+    if (request.method === 'POST' && url.pathname === '/route') {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Please log in to continue.' }, 401);
+      return handleRoute(request, env);
+    }
+
     if (request.method === 'POST' && url.pathname === '/plan') {
       let d0;
       try {

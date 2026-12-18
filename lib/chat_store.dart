@@ -16,6 +16,8 @@ class Msg {
   bool check; // show the "please verify" note under this reply (only when relevant)
   final int ts; // time the message was created (milliseconds); 0 = unknown (old chats)
   final List<AttachmentRef> attachments; // files sent with this message (metadata only)
+  // Generated content: {'k':'img','path':..}, {'k':'file','spec':{..}}, {'k':'retry','kind':..,'req':..}
+  final List<Map<String, dynamic>> gen;
   Msg(this.text, this.mine,
       {this.isError = false,
       this.isNotice = false,
@@ -23,9 +25,11 @@ class Msg {
       this.info,
       this.check = false,
       int? ts,
-      List<AttachmentRef>? attachments})
+      List<AttachmentRef>? attachments,
+      List<Map<String, dynamic>>? gen})
       : ts = ts ?? DateTime.now().millisecondsSinceEpoch,
-        attachments = attachments ?? const [];
+        attachments = attachments ?? const [],
+        gen = gen ?? [];
 
   Map<String, dynamic> toJson() => {
         't': text,
@@ -37,6 +41,7 @@ class Msg {
         'ts': ts,
         if (check) 'v': true,
         if (attachments.isNotEmpty) 'a': attachments.map((a) => a.toJson()).toList(),
+        if (gen.isNotEmpty) 'g': gen,
       };
   factory Msg.fromJson(Map<String, dynamic> j) => Msg(
         j['t'] ?? '',
@@ -52,6 +57,9 @@ class Msg {
                 .whereType<Map>()
                 .map((e) => AttachmentRef.fromJson(Map<String, dynamic>.from(e)))
                 .toList()
+            : null,
+        gen: j['g'] is List
+            ? (j['g'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
             : null,
       );
 }

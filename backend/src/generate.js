@@ -8,6 +8,7 @@
 
 const FLUX = '@cf/black-forest-labs/flux-1-schnell';
 const SDXL_LIGHTNING = '@cf/bytedance/stable-diffusion-xl-lightning';
+const IMG2IMG = '@cf/runwayml/stable-diffusion-v1-5-img2img';
 const HORDE = 'https://aihorde.net/api/v2';
 
 const enc = new TextEncoder();
@@ -361,6 +362,31 @@ async function runHorde(env, prompt, aspect, send, isAlive) {
   return u;
 }
 
+// Photo editing (free): Stable Diffusion 1.5 image-to-image. It re-imagines the photo guided by the text.
+// Low strength keeps the photo almost the same (style / realism changes); high strength changes more.
+async function runImg2Img(env, srcB64, prompt, strength) {
+  const base = {
+    prompt: prompt.slice(0, 1000),
+    negative_prompt: NEG,
+    strength,
+    guidance: 7.5,
+    num_steps: 20,
+  };
+  let out;
+  try {
+    out = await env.AI.run(IMG2IMG, { ...base, image_b64: srcB64 });
+  } catch (e) {
+    if (isQuotaError(e)) throw e;
+    const bin = atob(srcB64);
+    const arr = new Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    out = await env.AI.run(IMG2IMG, { ...base, image: arr });
+  }
+  const bytes = await toBytes(out);
+  if (bytes.length < 1000) throw new Error('image too small');
+  return bytes;
+}
+
 const IMG_SYSTEM = [
   'You write prompts for a text-to-image model (FLUX).',
   'Turn the user\'s request into ONE detailed English prompt: subject, setting, style, lighting, colours, composition.',
@@ -382,6 +408,12 @@ export async function handleImage(request, env, user) {
 
   if (!raw) return bad('Describe the image you want.');
 
+  const srcB64 =
+    typeof data.image_b64 === 'string' && data.image_b64.length > 500 && data.image_b64.length < 2500000
+      ? data.image_b64.replace(/^data:[^,]*,/, '')
+      : '';
+  const strength = Math.min(0.9, Math.max(0.2, Number(data.strength) || 0.55));
+
   if (!env.AI && !env.AI_HORDE_API_KEY) {
     return bad('No free image provider is configured on the server.', 500);
   }
@@ -400,7 +432,7 @@ export async function handleImage(request, env, user) {
 
     // 1) Prepare a good prompt (falls back to the user's own words).
     let prompt = raw;
-    try {
+    if (!srcB64) try {
       const p = (await llmText(env, IMG_SYSTEM, raw, { maxTokens: 300, timeout: 7000 })).trim().replace(/^["']|["']$/g, '');
       if (p.length > 10 && !BLOCKED.test(p)) prompt = p.slice(0, 1800);
     } catch (_) {}
@@ -413,11 +445,17 @@ export async function handleImage(request, env, user) {
     let quotaHits = 0;
 
     const steps = [];
-    if (env.AI) {
+    if (srcB64) {
+      if (!env.AI) {
+        await send({ e: 'error', code: 'failed', msg: 'Photo editing is not available on the server right now.' });
+        return;
+      }
+      steps.push(['Stable Diffusion (photo edit)', 'img2img', () => runImg2Img(env, srcB64, prompt, strength)]);
+    } else if (env.AI) {
       steps.push(['FLUX.1 schnell', 'flux', () => runFlux(env, prompt)]);
       steps.push(['SDXL Lightning', 'sdxl', () => runSdxl(env, prompt, aspect)]);
     }
-    steps.push(['AI Horde', 'horde', () => runHorde(env, prompt, aspect, send, isAlive)]);
+    if (!srcB64) steps.push(['AI Horde', 'horde', () => runHorde(env, prompt, aspect, send, isAlive)]);
 
     for (const [name, tag, fn] of steps) {
       if (!isAlive()) return;
@@ -563,4 +601,70 @@ export async function handleFilePlan(request, env, user) {
 
     await send({ e: 'plan', plan });
   });
+}
+
+
+// =====================================================================
+// INTENT ROUTER: understands normal Hindi / Hinglish / Bengali / English requests
+// =====================================================================
+
+const ROUTE_SYSTEM = `You are the request router of a chat app. Decide what the user wants. The user may write Hindi, Hinglish, Bengali, English, with typos.
+Return ONLY JSON: {"action":"chat"|"image"|"image_edit"|"file","prompt":"...","aspect":"square"|"wide"|"tall","strength":0.55}
+- "image": the user wants a NEW picture made (photo, poster, logo, wallpaper, banner, illustration, drawing, thumbnail...). Even if they only say "make a poster on this topic" - use the conversation to find the topic.
+- "image_edit": the user wants to CHANGE an existing picture (the attached photo, or the last image Zara generated): more realistic, change background, make cartoon, handwritten style, remove/replace something, improve, etc. Only choose it when has_attached_image or has_last_generated_image is true.
+- "file": the user wants a downloadable file made (pdf, word, excel, csv, powerpoint, zip, txt, code file, website project).
+- "chat": everything else, including questions, explanations, "how to make a poster", describing/reading an attached photo, normal conversation.
+For image: "prompt" = one complete English image description. For a poster include the exact headline/subtitle text that must appear, the style and colours, and the topic from the conversation. Never say "the previous image".
+For image_edit: "prompt" = English description of what the final picture should look like. "strength" = how much to change (0.3 keep almost same / style or realism, 0.55 normal, 0.8 big change).
+"aspect": wide for 16:9 / landscape / banner / desktop wallpaper, tall for 9:16 / phone wallpaper / story, else square.
+Never choose image or image_edit for sexual, nude, violent or hateful content - choose chat.
+For "chat" and "file", prompt is "".`;
+
+export async function handleRoute(request, env) {
+  let d;
+  try {
+    d = await request.json();
+  } catch (_) {
+    return bad('Bad request.');
+  }
+
+  const text = typeof d.text === 'string' ? d.text.trim().slice(0, 1500) : '';
+  const fallback = () =>
+    new Response(JSON.stringify({ action: 'chat' }), {
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+
+  if (!text) return fallback();
+
+  const hasImage = d.has_attached_image === true;
+  const hasLast = d.has_last_generated_image === true;
+  const context = typeof d.context === 'string' ? d.context.slice(0, 2500) : '';
+
+  const user =
+    `has_attached_image: ${hasImage}\nhas_last_generated_image: ${hasLast}\n` +
+    (context ? `Recent conversation:\n${context}\n\n` : '') +
+    `User message:\n${text}`;
+
+  try {
+    const out = await llmText(env, ROUTE_SYSTEM, user, { json: true, maxTokens: 500, timeout: 5000, temperature: 0.1 });
+    const j = extractJson(out);
+    let action = ['chat', 'image', 'image_edit', 'file'].includes(j?.action) ? j.action : 'chat';
+
+    if (action === 'image_edit' && !hasImage && !hasLast) action = 'image';
+    const prompt = typeof j?.prompt === 'string' ? j.prompt.trim().slice(0, 1500) : '';
+    if ((action === 'image' || action === 'image_edit') && !prompt) action = 'chat';
+    if ((action === 'image' || action === 'image_edit') && BLOCKED.test(prompt + ' ' + text)) action = 'chat';
+
+    return new Response(
+      JSON.stringify({
+        action,
+        prompt: action === 'image' || action === 'image_edit' ? prompt : '',
+        aspect: ['wide', 'tall', 'square'].includes(j?.aspect) ? j.aspect : 'square',
+        strength: Math.min(0.9, Math.max(0.2, Number(j?.strength) || 0.55)),
+      }),
+      { headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+    );
+  } catch (_) {
+    return fallback();
+  }
 }

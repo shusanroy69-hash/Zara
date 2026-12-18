@@ -66,4 +66,34 @@ class GenService {
       return null;
     }
   }
+
+  // Lets the AI understand a normal sentence ("is topic par poster bana do") and decide:
+  // chat / image / image_edit / file. Returns null when the server cannot be reached.
+  static Future<Map<String, dynamic>?> route(
+    http.Client client,
+    String text, {
+    required bool hasImage,
+    required bool hasLast,
+    required String context,
+  }) async {
+    try {
+      final res = await client
+          .post(
+            Uri.parse('$backendUrl/route'),
+            headers: await _headers(),
+            body: jsonEncode({
+              'text': text,
+              'has_attached_image': hasImage,
+              'has_last_generated_image': hasLast,
+              'context': context,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final j = jsonDecode(utf8.decode(res.bodyBytes));
+      return j is Map ? Map<String, dynamic>.from(j) : null;
+    } catch (_) {
+      return null;
+    }
+  }
 }

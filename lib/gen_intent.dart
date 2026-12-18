@@ -58,4 +58,33 @@ class GenIntent {
     }
     return GenKind.none;
   }
+
+  // A broad, cheap check: "could this message be a picture / file / photo-edit request?"
+  // Only when it says yes does the app ask the AI router (which really understands the sentence).
+  static final RegExp _maybeImage = RegExp(
+    r'(image|img|pic|picture|photo|foto|tasv?ee?r|poa?ster|logo|wallpaper|banner|thumbnail|sketch|drawing|painting|cartoon|avatar|illustration|icon|ছবি|ইমেজ|পোস্টার|লোগো|तस्वीर|फोटो|इमेज|पोस्टर|लोगो|चित्र)',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static final RegExp _maybeFile = RegExp(
+    r'(pdf|docx?|word|excel|xlsx|csv|pptx?|powerpoint|slides?|presentation|zip|rtf|txt|\bfile\b|फाइल|फ़ाइल|ফাইল|\.(py|js|html|css|json|xml|dart|java|cpp|php)\b|website|resume|\bcv\b|invoice|report)',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static final RegExp _maybeEdit = RegExp(
+    r'(edit|change|convert|improve|enhance|realistic|cartoon|anime|style|background|remove|replace|add|colou?r|bright|blur|sharp|handwrit|sketch|ghibli|filter|badal|badlo|hatao|hata|lagao|laga|banao|banaou|banau|bana|bnao|kar\s*do|kardo|बदल|हटा|बना|कर\s*दो|लगा|বদল|বানা|করো)',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static bool maybe(String text, {required bool hasImage, required bool hasLast}) {
+    final t = text.trim();
+    if (t.length < 3) return false;
+    if (_maybeFile.hasMatch(t) && _verb.hasMatch(t)) return true;
+    if (_maybeImage.hasMatch(t) && (_verb.hasMatch(t) || _maybeEdit.hasMatch(t))) return true;
+    if ((hasImage || hasLast) && _maybeEdit.hasMatch(t)) return true;
+    return false;
+  }
 }

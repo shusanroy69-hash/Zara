@@ -18,8 +18,15 @@ import 'attachment_pipeline.dart';
 import 'attachment_service.dart';
 import 'attachment_widgets.dart';
 import 'export_screen.dart';
+import 'file_preview.dart';
+import 'gen_engine.dart';
+import 'gen_intent.dart';
+import 'gen_io.dart';
+import 'gen_models.dart';
+import 'gen_service.dart';
+import 'gen_widgets.dart';
+import 'image_viewer.dart';
 import 'google_logo.dart';
-import 'live_screen.dart';
 import 'mascot.dart';
 import 'profile_model.dart';
 import 'profile_screen.dart';
@@ -352,14 +359,6 @@ class Reply {
   Reply(this.text, this.isError, [this.info, this.verify = false]);
 }
 
-// Live voice replies start with a mood tag such as [happy]; it is not shown in the chat.
-String stripLiveTag(String t) => t
-    .replaceFirst(
-      RegExp(r'^\s*\[(normal|happy|excited|curious|empathetic|calm|serious|sad)\]\s*', caseSensitive: false),
-      '',
-    )
-    .replaceFirst(RegExp(r'^\s*\[[a-zA-Z]{0,10}$'), '');
-
 const _langs = [
   ['English', 'en_IN'],
   ['हिंदी', 'hi_IN'],
@@ -402,12 +401,15 @@ class _ChatScreenState extends State<ChatScreen> {
   Msg? _speaking;
 
   String _micLocale = 'hi_IN';
-  void Function(String)? _liveStatusHook;
-  void Function(SpeechRecognitionError)? _liveErrorHook;
-  bool _hasText = false; // decides Live icon vs Send arrow
-  bool _liveMode = false;
-  String _liveLang = 'hi';
   String _activity = '';
+
+  // Image / file generation state
+  String _genKind = ''; // 'image', 'file' or '' (not generating)
+  String _genStatus = '';
+  String _genDetail = '';
+  double _genAspect = 1;
+  List<Map<String, String>> _fileJobs = [];
+  int _chatStage = 0; // 0 = start, 1 = sources being analyzed, 2 = answer streaming
 
   @override
   void initState() {
@@ -431,8 +433,6 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
 
-    _ctrl.addListener(_onTextChanged);
-
     // Load this user's saved profile in the background (used to personalize replies).
     ProfileService.refresh();
 
@@ -445,7 +445,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    _ctrl.removeListener(_onTextChanged);
     _http.close();
     _upClient.close();
     _ctrl.dispose();
@@ -653,12 +652,6 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _initSpeech() async {
     _speechReady = await _speech.initialize(
       onStatus: (s) {
-        // While a live call is open it handles the recogniser events itself.
-        if (_liveStatusHook != null) {
-          _liveStatusHook!(s);
-          return;
-        }
-
         // Listening stops automatically after a pause.
         // Recognized text stays in the input box; it is NOT sent.
         if (s == 'done' || s == 'notListening') {
@@ -667,12 +660,7 @@ class _ChatScreenState extends State<ChatScreen> {
           }
         }
       },
-      onError: (e) {
-        if (_liveErrorHook != null) {
-          _liveErrorHook!(e);
-          return;
-        }
-
+      onError: (_) {
         if (mounted) {
           setState(() => _listening = false);
           _note('Speech recognition stopped. Please try again.');
@@ -792,129 +780,6 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
-  }
-
-  // ---------- live voice chat ----------
-
-  void _onTextChanged() {
-    final h = _ctrl.text.trim().isNotEmpty;
-    if (h != _hasText && mounted) setState(() => _hasText = h);
-  }
-
-  Future<void> _openLive() async {
-    if (_loading || _preparing) return;
-
-    if (_listening) {
-      setState(() => _listening = false);
-      await _speech.stop();
-    }
-    await _stopSpeaking();
-
-    if (!mounted) return;
-
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => LiveScreen(
-          onAsk: _liveAsk,
-          initialLang: _liveLang,
-          speech: _speech,
-          initSpeech: (onStatus, onError) async {
-            _liveStatusHook = onStatus;
-            _liveErrorHook = onError;
-            if (!_speechReady) await _initSpeech();
-            return _speechReady;
-          },
-          releaseSpeech: () {
-            _liveStatusHook = null;
-            _liveErrorHook = null;
-          },
-        ),
-      ),
-    );
-
-    if (mounted) {
-      setState(() {});
-      _scrollDown();
-    }
-  }
-
-  // One spoken question: it is saved in the same chat, as normal text messages.
-  Future<LiveReply> _liveAsk(
-    String text,
-    String lang,
-    void Function(String) onPartial,
-  ) async {
-    if (_loading || _preparing) {
-      return const LiveReply('Zara is busy. Please wait a moment.', true);
-    }
-
-    _liveLang = lang;
-    _liveMode = true;
-    _stopRequested = false;
-
-    final chat = _chat;
-
-    if (chat.title == kNewChatTitle) {
-      chat.title = _makeChatTitle(text);
-    }
-
-    if (mounted) {
-      setState(() {
-        chat.msgs.add(Msg(text, true));
-        _loading = true;
-        _bot = null;
-        _activity = 'Thinking...';
-      });
-    }
-
-    Reply r;
-    try {
-      r = await _askBackend(chat, (t) {
-        if (!mounted) return;
-
-        setState(() {
-          final shown = stripLiveTag(t);
-          if (_bot == null) {
-            _bot = Msg(shown, false);
-            chat.msgs.add(_bot!);
-          } else {
-            _bot!.text = shown;
-          }
-        });
-
-        onPartial(t);
-      });
-    } finally {
-      _liveMode = false;
-    }
-
-    final spoken = stripLiveTag(r.text);
-    final warn = !r.isError && needsVerification(spoken, r.verify);
-
-    if (mounted) {
-      setState(() {
-        if (r.isError) {
-          chat.msgs.add(Msg(r.text, false, isError: true));
-        } else if (_bot != null) {
-          _bot!.text = spoken;
-          _bot!.info = r.info;
-          _bot!.check = warn;
-        } else if (spoken.trim().isNotEmpty) {
-          chat.msgs.add(Msg(spoken, false, info: r.info, check: warn));
-        }
-
-        _bot = null;
-        _loading = false;
-        _activity = '';
-      });
-    }
-
-    chat.updated = DateTime.now().millisecondsSinceEpoch;
-    await ChatStore.save(chat);
-
-    return LiveReply(r.text, r.isError);
   }
 
   // ---------- settings ----------
@@ -1166,6 +1031,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final chat = _chat;
 
+    final genKind = refs.isEmpty ? GenIntent.detect(text) : GenKind.none;
+
     if (chat.title == kNewChatTitle) {
       chat.title = _makeChatTitle(text.isNotEmpty ? text : refs.first.name);
     }
@@ -1182,11 +1049,30 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _scrollDown();
 
+    if (genKind != GenKind.none) {
+      await _runGeneration(chat, text, genKind);
+      return;
+    }
+
+    // Ask the server (in parallel) whether this message really needs a web search,
+    // so "Searching the Web..." is only shown when that is true.
+    _chatStage = 0;
+    if (refs.isEmpty) {
+      GenService.plan(_http, text).then((p) {
+        if (p == null || !mounted || !_loading || _bot != null || _stopRequested) return;
+        if (p['search'] == true && _chatStage == 0) {
+          setState(() => _activity = 'Searching the Web...');
+        }
+      });
+    }
+
     final r = await _askBackend(chat, (t) {
       if (!mounted || _stopRequested) return;
 
+      _chatStage = 2;
+
       setState(() {
-        _activity = 'Generating response...';
+        _activity = 'Generating Response...';
 
         if (_bot == null) {
           _bot = Msg(t, false);
@@ -1241,6 +1127,305 @@ class _ChatScreenState extends State<ChatScreen> {
     _stopRequested = false;
   }
 
+  // ---------- image / file generation ----------
+
+  double _aspectFor(String t) {
+    final l = t.toLowerCase();
+    if (RegExp(r'wide|landscape|banner|16:9|wallpaper for (pc|laptop|desktop)').hasMatch(l)) return 16 / 9;
+    if (RegExp(r'portrait|9:16|phone wallpaper|story|poster|tall').hasMatch(l)) return 9 / 16;
+    return 1;
+  }
+
+  String _aspectName(double a) => a > 1.2 ? 'wide' : a < 0.8 ? 'tall' : 'square';
+
+  Future<void> _runGeneration(Chat chat, String text, GenKind kind) async {
+    final isImage = kind == GenKind.image;
+
+    setState(() {
+      _genKind = isImage ? 'image' : 'file';
+      _genStatus = isImage ? 'Preparing Image' : 'Preparing Content';
+      _genDetail = '';
+      _genAspect = isImage ? _aspectFor(text) : 1;
+      _fileJobs = [];
+      _activity = _genStatus;
+    });
+
+    _scrollDown();
+
+    final client = _http;
+    Msg? out;
+
+    try {
+      out = isImage ? await _genImage(client, text) : await _genFiles(chat, client, text);
+    } catch (_) {
+      if (!_stopRequested) {
+        out = Msg(
+          'Zara could not finish this request. Check the connection and try again.',
+          false,
+          isError: true,
+          gen: [
+            {'k': 'retry', 'kind': isImage ? 'image' : 'file', 'req': text}
+          ],
+        );
+      }
+    }
+
+    if (!mounted) return;
+
+    final stopped = _stopRequested;
+    final Msg? made = out;
+
+    setState(() {
+      if (stopped) {
+        chat.msgs.add(Msg(
+          'You stopped this request. Nothing was generated.',
+          false,
+          isNotice: true,
+        ));
+      } else if (made != null) {
+        chat.msgs.add(made);
+      }
+      _genKind = '';
+      _genStatus = '';
+      _genDetail = '';
+      _fileJobs = [];
+      _loading = false;
+      _activity = '';
+    });
+
+    _scrollDown();
+
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+
+    _stopRequested = false;
+  }
+
+  Msg _genError(String text, String kind, String req) => Msg(
+        text,
+        false,
+        isError: true,
+        gen: [
+          {'k': 'retry', 'kind': kind, 'req': req}
+        ],
+      );
+
+  Future<Msg> _genImage(http.Client client, String text) async {
+    final aspect = _aspectName(_genAspect);
+
+    await for (final ev in GenService.stream(client, '/generate/image', {'prompt': text, 'aspect': aspect})) {
+      if (_stopRequested) break;
+      if (!mounted) break;
+
+      final e = ev['e'];
+
+      if (e == 'status') {
+        final st = ev['s'];
+        setState(() {
+          if (st == 'preparing') {
+            _genStatus = 'Preparing Image';
+            _genDetail = '';
+          } else if (st == 'queued') {
+            _genStatus = 'Image Generating';
+            _genDetail = ev['pos'] is int ? 'Waiting in queue: position ${ev['pos']}' : 'Waiting in queue';
+          } else if (st == 'generating') {
+            _genStatus = 'Image Generating';
+            _genDetail = '';
+          } else if (st == 'finalizing') {
+            _genStatus = 'Finalizing Image';
+            _genDetail = '';
+          }
+          _activity = _genStatus;
+        });
+      } else if (e == 'image') {
+        final bytes = base64Decode((ev['b64'] ?? '').toString());
+        final path = await GenIO.saveImage(bytes, (ev['mime'] ?? 'image/png').toString());
+        return Msg(
+          'Image Ready',
+          false,
+          info: (ev['model'] ?? '').toString().isEmpty ? null : 'Made with ${ev['model']}',
+          gen: [
+            {'k': 'img', 'path': path, 'prompt': (ev['prompt'] ?? '').toString()}
+          ],
+        );
+      } else if (e == 'error') {
+        final code = (ev['code'] ?? 'failed').toString();
+        final msg = (ev['msg'] ?? 'Image generation failed.').toString();
+        return code == 'blocked' ? Msg(msg, false, isError: true) : _genError(msg, 'image', text);
+      }
+    }
+
+    return _genError('The image could not be generated. Please try again.', 'image', text);
+  }
+
+  Future<Msg> _genFiles(Chat chat, http.Client client, String text) async {
+    // A little earlier conversation helps with requests like "put that in a PDF".
+    final recent = chat.msgs.where((m) => !m.isError && !m.isNotice && m.text.trim().isNotEmpty).toList();
+    final tail = recent.length > 5 ? recent.sublist(recent.length - 5) : recent;
+    final ctx = tail
+        .map((m) => '${m.mine ? 'User' : 'Zara'}: ${m.text.length > 700 ? m.text.substring(0, 700) : m.text}')
+        .join('\n');
+
+    Map<String, dynamic>? plan;
+
+    await for (final ev in GenService.stream(client, '/generate/file', {'request': text, 'context': ctx})) {
+      if (_stopRequested || !mounted) break;
+
+      final e = ev['e'];
+
+      if (e == 'status') {
+        setState(() {
+          _genStatus = ev['s'] == 'generating' ? 'Generating File' : 'Preparing Content';
+          _activity = _genStatus;
+        });
+      } else if (e == 'plan') {
+        plan = ev['plan'] is Map ? Map<String, dynamic>.from(ev['plan'] as Map) : null;
+      } else if (e == 'error') {
+        final code = (ev['code'] ?? 'failed').toString();
+        final msg = (ev['msg'] ?? 'File generation failed.').toString();
+        return code == 'auth' ? Msg(msg, false, isError: true) : _genError(msg, 'file', text);
+      }
+    }
+
+    if (_stopRequested) return Msg('', false);
+
+    if (plan == null) {
+      return _genError('Zara could not prepare the file content. Please try again.', 'file', text);
+    }
+
+    final lang = (plan['language'] ?? 'en').toString();
+    final specs = <Map<String, dynamic>>[];
+
+    for (final f in (plan['files'] is List ? plan['files'] as List : const [])) {
+      final spec = normalizeSpec(f, lang);
+      if (spec != null) specs.add(spec);
+    }
+
+    if (specs.isEmpty) {
+      return _genError('The file content came back empty. Please try again.', 'file', text);
+    }
+
+    // Build each file once here so a problem shows up now (and is reported) instead of at download time.
+    if (mounted) {
+      setState(() {
+        _fileJobs = specs.map<Map<String, String>>((s) => {'name': s['name'].toString(), 'status': 'Generating File'}).toList();
+      });
+    }
+
+    final failed = <String>[];
+
+    for (var i = 0; i < specs.length; i++) {
+      if (_stopRequested || !mounted) break;
+      try {
+        await GenEngine.build(specs[i]);
+        if (mounted) {
+          setState(() {
+            _fileJobs[i]['status'] = 'File Ready';
+            _genStatus = 'Finalizing File';
+            _activity = _genStatus;
+          });
+        }
+      } catch (_) {
+        failed.add(specs[i]['name'].toString());
+      }
+    }
+
+    if (_stopRequested) return Msg('', false);
+
+    final ok = specs.where((s) => !failed.contains(s['name'].toString())).toList();
+
+    if (ok.isEmpty) {
+      return _genError('The file could not be created on this phone. Please try again.', 'file', text);
+    }
+
+    var summary = (plan['summary'] ?? '').toString().trim();
+    if (summary.isEmpty) summary = ok.length == 1 ? 'Your file is ready.' : 'Your ${ok.length} files are ready.';
+    if (failed.isNotEmpty) summary = '$summary\n\nCould not create: ${failed.join(', ')}.';
+
+    return Msg(
+      summary,
+      false,
+      gen: ok.map<Map<String, dynamic>>((s) => {'k': 'file', 'spec': s}).toList(),
+    );
+  }
+
+  Future<void> _retryGeneration(Msg m, String kind, String req) async {
+    if (_loading || _preparing) return;
+
+    final chat = _chat;
+
+    setState(() {
+      chat.msgs.remove(m);
+      _loading = true;
+      _bot = null;
+    });
+
+    _stopRequested = false;
+
+    await _runGeneration(chat, req, kind == 'image' ? GenKind.image : GenKind.file);
+  }
+
+  void _openImage(String path) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => ImageViewerScreen(path: path)));
+  }
+
+  void _openFile(Msg m, int index) {
+    final entry = m.gen[index];
+    final spec = Map<String, dynamic>.from(entry['spec'] as Map);
+
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => FilePreviewScreen(
+        spec: spec,
+        onSave: (updated) {
+          m.gen[index] = {'k': 'file', 'spec': updated};
+          ChatStore.save(_chat);
+          if (mounted) setState(() {});
+        },
+        onSaveAsNew: (created) {
+          m.gen.insert(index + 1, {'k': 'file', 'spec': created});
+          ChatStore.save(_chat);
+          if (mounted) setState(() {});
+        },
+      ),
+    ));
+  }
+
+  Widget _genParts(Msg m, Color fg) {
+    final w = MediaQuery.of(context).size.width * 0.86;
+    final parts = <Widget>[];
+
+    for (var i = 0; i < m.gen.length; i++) {
+      final g = m.gen[i];
+
+      if (g['k'] == 'img') {
+        parts.add(SizedBox(
+          width: w,
+          child: GenImageCard(path: (g['path'] ?? '').toString(), onTap: () => _openImage((g['path'] ?? '').toString())),
+        ));
+      } else if (g['k'] == 'file' && g['spec'] is Map) {
+        final idx = i;
+        parts.add(SizedBox(
+          width: w,
+          child: GenFileCard(
+            key: ValueKey('${m.ts}_${(g['spec'] as Map)['name']}_$idx'),
+            spec: Map<String, dynamic>.from(g['spec'] as Map),
+            onOpen: () => _openFile(m, idx),
+          ),
+        ));
+      } else if (g['k'] == 'retry') {
+        parts.add(OutlinedButton.icon(
+          onPressed: (_loading || _preparing) ? null : () => _retryGeneration(m, (g['kind'] ?? 'file').toString(), (g['req'] ?? '').toString()),
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Retry'),
+        ));
+      }
+
+      parts.add(const SizedBox(height: 8));
+    }
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: parts);
+  }
+
   // A short title based on the first user message.
   // This does not call an AI summarization service.
   String _makeChatTitle(String text) {
@@ -1275,9 +1460,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final now = DateTime.now();
 
     final ok = chat.msgs.where((m) => !m.isError).toList();
-    // A live call only needs the latest turns: smaller request, faster answer.
-    final cap = _liveMode ? 10 : 20;
-    final recent = ok.length > cap ? ok.sublist(ok.length - cap) : ok;
+    final recent = ok.length > 20 ? ok.sublist(ok.length - 20) : ok;
 
     // Content of the files sent in the last two messages that had attachments,
     // so follow-up questions about them work.
@@ -1317,7 +1500,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final body = jsonEncode({
       if (profile != null) 'profile': profile,
-      if (_liveMode) 'live': {'lang': _liveLang},
       'messages': [
         for (final m in recent)
           {
@@ -1409,6 +1591,13 @@ class _ChatScreenState extends State<ChatScreen> {
         model = res.headers['x-model'] ?? 'ai';
         web = (res.headers['x-search'] ?? 'none') != 'none';
         verify = res.headers['x-verify'] == '1';
+
+        if (web && mounted && !_stopRequested && _chatStage < 1) {
+          setState(() {
+            _chatStage = 1;
+            _activity = 'Analyzing Sources...';
+          });
+        }
 
         await for (final chunk in res.stream
             .transform(utf8.decoder)
@@ -1525,7 +1714,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final fg = fgOf(context);
 
     final showActions =
-        !m.mine && !m.isError && !m.isNotice && !identical(m, _bot);
+        !m.mine && !m.isError && !m.isNotice && !identical(m, _bot) && m.gen.isEmpty;
 
     final playing = identical(_speaking, m);
 
@@ -1576,6 +1765,12 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         ),
+
+        if (m.gen.isNotEmpty && !m.mine)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Align(alignment: Alignment.centerLeft, child: _genParts(m, fg)),
+          ),
 
         // Reliability note: only under replies that really need it (see reliability.dart).
         if (m.check && !m.mine && !m.isError && !m.isNotice && !identical(m, _bot))
@@ -1683,8 +1878,6 @@ class _ChatScreenState extends State<ChatScreen> {
     final btn = narrow ? 40.0 : 44.0;
     final gap = narrow ? 5.0 : 8.0;
     final busy = _loading || _preparing;
-    // Empty box: the button starts a live voice chat. Any text or file: it sends.
-    final showSend = _hasText || _pending.isNotEmpty;
 
     return SafeArea(
       top: false,
@@ -1797,7 +1990,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ? _stopGeneration
                         : _preparing
                             ? _cancelPreparation
-                            : (showSend ? _send : _openLive),
+                            : _send,
                     child: Container(
                       width: btn,
                       height: btn,
@@ -1826,9 +2019,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ],
                       ),
                       child: Icon(
-                        busy
-                            ? Icons.stop_rounded
-                            : (showSend ? Icons.arrow_upward_rounded : Icons.graphic_eq_rounded),
+                        busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
                         color: Colors.white,
                         size: 24,
                       ),
@@ -2068,7 +2259,22 @@ class _ChatScreenState extends State<ChatScreen> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   const TypingDots(),
-                                  if (_activity.isNotEmpty) ...[
+                                  if (_genKind == 'image') ...[
+                                    const SizedBox(height: 8),
+                                    SizedBox(
+                                      width: MediaQuery.of(context).size.width * 0.7,
+                                      child: ImageGenPanel(
+                                        status: _genStatus,
+                                        detail: _genDetail,
+                                        aspect: _genAspect,
+                                      ),
+                                    ),
+                                  ],
+                                  if (_genKind == 'file' && _fileJobs.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    GenFileJobs(jobs: _fileJobs),
+                                  ],
+                                  if (_activity.isNotEmpty && (_genKind != 'image' || _activity == 'Stopping...')) ...[
                                     const SizedBox(height: 5),
                                     Text(
                                       _activity,

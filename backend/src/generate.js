@@ -262,7 +262,7 @@ async function runSdxl(env, prompt, aspect) {
 }
 
 // AI Horde: free, community GPUs, uses a queue. Safe-for-work only.
-async function runHorde(env, prompt, aspect, send, isAlive) {
+async function runHorde(env, prompt, aspect, send, isAlive, src) {
   const key = env.AI_HORDE_API_KEY || '0000000000'; // 0000000000 = anonymous (slowest queue)
   const w = aspect === 'wide' ? 768 : aspect === 'tall' ? 512 : 512;
   const h = aspect === 'wide' ? 512 : aspect === 'tall' ? 768 : 512;
@@ -276,6 +276,14 @@ async function runHorde(env, prompt, aspect, send, isAlive) {
     shared: false,
     slow_workers: true,
   };
+
+  if (src) {
+    // photo edit on the free community GPUs
+    base.source_image = src.b64;
+    base.source_processing = 'img2img';
+    base.params.denoising_strength = src.strength;
+    base.params.steps = 25;
+  }
 
   const headers = { 'Content-Type': 'application/json', apikey: key, 'Client-Agent': 'zara-app:1:srehub' };
   const preferred = ['Deliberate', 'DreamShaper', 'AlbedoBase XL (SDXL)', 'stable_diffusion'];
@@ -364,23 +372,29 @@ async function runHorde(env, prompt, aspect, send, isAlive) {
 
 // Photo editing (free): Stable Diffusion 1.5 image-to-image. It re-imagines the photo guided by the text.
 // Low strength keeps the photo almost the same (style / realism changes); high strength changes more.
-async function runImg2Img(env, srcB64, prompt, strength) {
+// Photo editing models, tried in order. If one is busy, not allowed on this account, or fails, the next is used.
+const EDIT_MODELS = [
+  ['SDXL-Lightning (photo edit)', SDXL_LIGHTNING, { num_steps: 4 }],
+  ['Stable Diffusion XL (photo edit)', '@cf/stabilityai/stable-diffusion-xl-base-1.0', { num_steps: 20, guidance: 7.5 }],
+  ['Stable Diffusion 1.5 (photo edit)', IMG2IMG, { num_steps: 20, guidance: 7.5 }],
+  ['DreamShaper (photo edit)', '@cf/lykon/dreamshaper-8-lcm', { num_steps: 8 }],
+];
+
+async function runEditModel(env, model, extra, srcB64, prompt, strength) {
   const bin = atob(srcB64);
   const arr = new Array(bin.length);
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
 
   const p = prompt.slice(0, 1000);
   const variants = [
-    { prompt: p, negative_prompt: NEG, image_b64: srcB64, strength, guidance: 7.5, num_steps: 20 },
-    { prompt: p, negative_prompt: NEG, image: arr, strength, guidance: 7.5, num_steps: 20 },
-    { prompt: p, image_b64: srcB64, strength },
-    { prompt: p, image: arr, strength },
+    { prompt: p, negative_prompt: NEG, image_b64: srcB64, strength, ...extra },
+    { prompt: p, negative_prompt: NEG, image: arr, strength, ...extra },
   ];
 
   let lastErr = null;
   for (const input of variants) {
     try {
-      const out = await env.AI.run(IMG2IMG, input);
+      const out = await env.AI.run(model, input);
       const bytes = await toBytes(out);
       if (bytes.length < 1000) throw new Error('image too small');
       return bytes;
@@ -389,7 +403,7 @@ async function runImg2Img(env, srcB64, prompt, strength) {
       lastErr = e;
     }
   }
-  throw lastErr || new Error('img2img failed');
+  throw lastErr || new Error('edit failed');
 }
 
 const IMG_SYSTEM = [
@@ -442,6 +456,10 @@ export async function handleImage(request, env, user) {
       if (p.length > 10 && !BLOCKED.test(p)) prompt = p.slice(0, 1800);
     } catch (_) {}
 
+    if (data.no_text === true && !srcB64) {
+      prompt = (prompt + ', no text, no letters, no words, no writing, no watermark, empty clean space at top and bottom').slice(0, 1900);
+    }
+
     if (!isAlive()) return;
 
     const tried = [];
@@ -452,16 +470,21 @@ export async function handleImage(request, env, user) {
 
     const steps = [];
     if (srcB64) {
-      if (!env.AI) {
-        await send({ e: 'error', code: 'failed', msg: 'Photo editing is not available on the server right now.' });
-        return;
+      if (env.AI) {
+        for (const [name, model, extra] of EDIT_MODELS) {
+          steps.push([name, 'edit', () => runEditModel(env, model, extra, srcB64, prompt, strength)]);
+        }
       }
-      steps.push(['Stable Diffusion (photo edit)', 'img2img', () => runImg2Img(env, srcB64, prompt, strength)]);
+      steps.push([
+        'AI Horde (photo edit)',
+        'horde',
+        () => runHorde(env, prompt, aspect, send, isAlive, { b64: srcB64, strength }),
+      ]);
     } else if (env.AI) {
       steps.push(['FLUX.1 schnell', 'flux', () => runFlux(env, prompt)]);
       steps.push(['SDXL Lightning', 'sdxl', () => runSdxl(env, prompt, aspect)]);
     }
-    if (!srcB64) steps.push(['AI Horde', 'horde', () => runHorde(env, prompt, aspect, send, isAlive)]);
+    if (!srcB64) steps.push(['AI Horde', 'horde', () => runHorde(env, prompt, aspect, send, isAlive, null)]);
 
     for (const [name, tag, fn] of steps) {
       if (!isAlive()) return;
@@ -627,11 +650,19 @@ Return ONLY JSON: {"action":"chat"|"image"|"image_edit"|"file","prompt":"...","a
 - "image_edit": the user wants to CHANGE an existing picture (the attached photo, or the last image Zara generated): more realistic, change background, make cartoon, handwritten style, remove/replace something, improve, etc. Only choose it when has_attached_image or has_last_generated_image is true.
 - "file": the user wants a downloadable file made (pdf, word, excel, csv, powerpoint, zip, txt, code file, website project).
 - "chat": everything else, including questions, explanations, "how to make a poster", describing/reading an attached photo, normal conversation.
+IMPORTANT - Bengali / Hindi / other Indian-script text: image models cannot spell these scripts. If the user wants the poster/image in Bengali, Hindi or another non-English language, do NOT put that text inside "prompt". Instead: "prompt" describes only the artwork (end it with "no text, no letters, no writing, empty space at the top and bottom for a title"), and set "overlay":{"headline":"...","subtitle":"...","footer":"..."} with the real text written correctly in that language's own script (short, natural, correctly spelled, e.g. Bengali: "শুভ দুর্গা পূজা"). English text stays inside "prompt" as before and "overlay" is omitted.
 For image: "prompt" = one complete English image description. For a poster include the exact headline/subtitle text that must appear, the style and colours, and the topic from the conversation. Never say "the previous image".
 For image_edit: "prompt" = English description of what the final picture should look like. "strength" = how much to change (0.3 keep almost same / style or realism, 0.55 normal, 0.8 big change).
 "aspect": wide for 16:9 / landscape / banner / desktop wallpaper, tall for 9:16 / phone wallpaper / story, else square.
 Never choose image or image_edit for sexual, nude, violent or hateful content - choose chat.
 For "chat" and "file", prompt is "".`;
+
+function cleanOverlay(o, action) {
+  if (action !== 'image' || !o || typeof o !== 'object') return null;
+  const f = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+  const out = { headline: f(o.headline, 80), subtitle: f(o.subtitle, 120), footer: f(o.footer, 120) };
+  return out.headline || out.subtitle || out.footer ? out : null;
+}
 
 export async function handleRoute(request, env) {
   let d;
@@ -673,6 +704,7 @@ export async function handleRoute(request, env) {
         action,
         prompt: action === 'image' || action === 'image_edit' ? prompt : '',
         aspect: ['wide', 'tall', 'square'].includes(j?.aspect) ? j.aspect : 'square',
+        overlay: cleanOverlay(j?.overlay, action),
         strength: Math.min(0.9, Math.max(0.2, Number(j?.strength) || 0.55)),
       }),
       { headers: { 'Content-Type': 'application/json; charset=utf-8' } },

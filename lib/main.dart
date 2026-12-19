@@ -28,6 +28,7 @@ import 'gen_models.dart';
 import 'gen_service.dart';
 import 'gen_widgets.dart';
 import 'image_viewer.dart';
+import 'poster_compose.dart';
 import 'google_logo.dart';
 import 'mascot.dart';
 import 'profile_model.dart';
@@ -1103,6 +1104,7 @@ class _ChatScreenState extends State<ChatScreen> {
       var genStrength = 0.55;
       Uint8List? genSource;
       String? genSrcPath;
+      Map<String, dynamic>? genOverlay;
 
       if (GenIntent.maybe(text, hasImage: false, hasLast: hasLast)) {
         final r = await GenService.route(
@@ -1138,6 +1140,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (action == 'image') {
             genKind = GenKind.image;
             genPrompt = (r['prompt'] ?? text).toString();
+            if (r['overlay'] is Map) genOverlay = Map<String, dynamic>.from(r['overlay'] as Map);
           } else if (action == 'image_edit' && lastPath != null) {
             genSource = await GenIO.prepareEditImage(lastPath);
             if (genSource != null) {
@@ -1163,6 +1166,7 @@ class _ChatScreenState extends State<ChatScreen> {
           source: genSource,
           sourcePath: genSrcPath,
           strength: genStrength,
+          overlay: genOverlay,
         );
         return;
       }
@@ -1281,6 +1285,7 @@ class _ChatScreenState extends State<ChatScreen> {
     Uint8List? source,
     String? sourcePath,
     double strength = 0.55,
+    Map<String, dynamic>? overlay,
   }) async {
     final isImage = kind == GenKind.image;
 
@@ -1300,7 +1305,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     try {
       out = isImage
-          ? await _genImage(client, text, source: source, sourcePath: sourcePath, strength: strength)
+          ? await _genImage(client, text, source: source, sourcePath: sourcePath, strength: strength, overlay: overlay)
           : await _genFiles(chat, client, text);
     } catch (_) {
       if (!_stopRequested) {
@@ -1316,6 +1321,7 @@ class _ChatScreenState extends State<ChatScreen> {
               if (sourcePath != null) 'src': sourcePath,
               'strength': strength,
               'aspect': _aspectName(_genAspect),
+              if (overlay != null) 'overlay': overlay,
             }
           ],
         );
@@ -1353,7 +1359,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _stopRequested = false;
   }
 
-  Msg _genError(String text, String kind, String req, {String? src, double strength = 0.55}) => Msg(
+  Msg _genError(String text, String kind, String req, {String? src, double strength = 0.55, Map<String, dynamic>? overlay}) => Msg(
         text,
         false,
         isError: true,
@@ -1365,6 +1371,7 @@ class _ChatScreenState extends State<ChatScreen> {
             if (src != null) 'src': src,
             'strength': strength,
             'aspect': _aspectName(_genAspect),
+            if (overlay != null) 'overlay': overlay,
           }
         ],
       );
@@ -1375,6 +1382,7 @@ class _ChatScreenState extends State<ChatScreen> {
     Uint8List? source,
     String? sourcePath,
     double strength = 0.55,
+    Map<String, dynamic>? overlay,
   }) async {
     final aspect = _aspectName(_genAspect);
 
@@ -1383,6 +1391,7 @@ class _ChatScreenState extends State<ChatScreen> {
       'aspect': aspect,
       if (source != null) 'image_b64': base64Encode(source),
       if (source != null) 'strength': strength,
+      if (overlay != null) 'no_text': true,
     };
 
     await for (final ev in GenService.stream(client, '/generate/image', body)) {
@@ -1410,8 +1419,25 @@ class _ChatScreenState extends State<ChatScreen> {
           _activity = _genStatus;
         });
       } else if (e == 'image') {
-        final bytes = base64Decode((ev['b64'] ?? '').toString());
-        final path = await GenIO.saveImage(bytes, (ev['mime'] ?? 'image/png').toString());
+        var bytes = base64Decode((ev['b64'] ?? '').toString());
+        var mime = (ev['mime'] ?? 'image/png').toString();
+
+        // Bengali / Hindi poster text is written here with the phone's own fonts.
+        if (overlay != null) {
+          if (mounted) {
+            setState(() {
+              _genStatus = 'Finalizing Image';
+              _activity = _genStatus;
+            });
+          }
+          final done = await PosterComposer.compose(bytes, overlay);
+          if (done != null) {
+            bytes = done;
+            mime = 'image/png';
+          }
+        }
+
+        final path = await GenIO.saveImage(bytes, mime);
         return Msg(
           'Image Ready',
           false,
@@ -1423,11 +1449,11 @@ class _ChatScreenState extends State<ChatScreen> {
       } else if (e == 'error') {
         final code = (ev['code'] ?? 'failed').toString();
         final msg = (ev['msg'] ?? 'Image generation failed.').toString();
-        return code == 'blocked' ? Msg(msg, false, isError: true) : _genError(msg, 'image', text, src: sourcePath, strength: strength);
+        return code == 'blocked' ? Msg(msg, false, isError: true) : _genError(msg, 'image', text, src: sourcePath, strength: strength, overlay: overlay);
       }
     }
 
-    return _genError('The image could not be generated. Please try again.', 'image', text, src: sourcePath, strength: strength);
+    return _genError('The image could not be generated. Please try again.', 'image', text, src: sourcePath, strength: strength, overlay: overlay);
   }
 
   Future<Msg> _genFiles(Chat chat, http.Client client, String text) async {
@@ -1548,6 +1574,7 @@ class _ChatScreenState extends State<ChatScreen> {
       aspect: (extra?['aspect'] ?? '').toString(),
       source: source,
       sourcePath: source == null ? null : src,
+      overlay: extra?['overlay'] is Map ? Map<String, dynamic>.from(extra!['overlay'] as Map) : null,
       strength: (extra?['strength'] is num) ? (extra!['strength'] as num).toDouble() : 0.55,
     );
   }

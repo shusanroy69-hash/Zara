@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-// The in-app Zara mascot (transparent PNG in the repository root, declared in pubspec.yaml).
+// The in-app Zara mascot (the new Zara logo, made from zara_logo.png during the build and declared in pubspec.yaml).
 // It is white, so it sits on a blue badge to stay visible in both light and dark themes.
 class ZaraMascot extends StatelessWidget {
   final double size;
@@ -10,9 +10,9 @@ class ZaraMascot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final image = Image.asset(
-      'zara_mascot_transparent.png',
-      width: badge ? size * 0.78 : size,
-      height: badge ? size * 0.78 : size,
+      'zara_logo_transparent.png',
+      width: badge ? size * 0.62 : size,
+      height: badge ? size * 0.62 : size,
       fit: BoxFit.contain,
       filterQuality: FilterQuality.medium,
       errorBuilder: (_, __, ___) => Icon(

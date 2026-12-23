@@ -123,18 +123,54 @@ jobs:
           print("Google Login Deep Link configured")
           PY
 
-      - name: Generate Zara App Icon
+      - name: Prepare Zara Logo Images
         run: |
-          if [ -f zara_mascot_normal.png ]; then
-            flutter pub add --dev flutter_launcher_icons
-
-            printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "zara_mascot_normal.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "zara_mascot_normal.png"\n  adaptive_icon_foreground_inset: 0\n' > flutter_launcher_icons.yaml
-
-            dart run flutter_launcher_icons
-          else
-            echo "ERROR: zara_mascot_normal.png not found in the repository root"
+          if [ ! -f zara_logo.png ]; then
+            echo "ERROR: zara_logo.png not found in the repository root"
             exit 1
           fi
+
+          pip install --quiet pillow
+
+          python3 - <<'PY'
+          from PIL import Image
+
+          src = Image.open("zara_logo.png").convert("L")        # white symbol on black
+          alpha = src.point(lambda v: 0 if v < 12 else min(255, int((v - 12) * 255 / 220)))
+          box = alpha.point(lambda v: 255 if v > 128 else 0).getbbox()
+          if box is None:
+              raise SystemExit("ERROR: logo symbol not found in zara_logo.png")
+
+          white = Image.new("RGBA", src.size, (255, 255, 255, 255))
+          white.putalpha(alpha)
+          symbol = white.crop(box)
+
+          def make(size, frac, name):
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              scale = size * frac / max(symbol.size)
+              resized = symbol.resize(
+                  (max(1, int(symbol.size[0] * scale)), max(1, int(symbol.size[1] * scale))),
+                  Image.LANCZOS,
+              )
+              canvas.paste(
+                  resized,
+                  ((size - resized.size[0]) // 2, (size - resized.size[1]) // 2),
+                  resized,
+              )
+              canvas.save(name)
+              print("created", name)
+
+          make(1024, 0.62, "zara_icon_foreground.png")
+          make(1024, 0.80, "zara_logo_transparent.png")
+          PY
+
+      - name: Generate Zara App Icon
+        run: |
+          flutter pub add --dev flutter_launcher_icons
+
+          printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "zara_logo.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "zara_icon_foreground.png"\n  adaptive_icon_foreground_inset: 0\n' > flutter_launcher_icons.yaml
+
+          dart run flutter_launcher_icons
 
       - name: Get Dependencies
         run: flutter pub get

@@ -86,7 +86,7 @@ class MyApp extends StatelessWidget {
               statusBarIconBrightness:
                   dark ? Brightness.light : Brightness.dark,
               systemNavigationBarColor:
-                  dark ? const Color(0xFF0B1020) : const Color(0xFFE8F0FF),
+                  dark ? const Color(0xFF0B1F7A) : const Color(0xFFB9D5F7),
               systemNavigationBarIconBrightness:
                   dark ? Brightness.light : Brightness.dark,
             ),
@@ -403,7 +403,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Msg? _bot;
   Msg? _speaking;
 
-  String _micLocale = 'hi_IN';
+  String _micLocale = 'en_IN'; // English by default (the language button was removed)
   String _activity = '';
 
   // Image / file generation state
@@ -441,7 +441,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
     SharedPreferences.getInstance().then((p) {
       if (!mounted) return;
-      _micLocale = p.getString('mic_locale') ?? _micLocale;
       setState(() {});
     });
   }
@@ -1897,18 +1896,6 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                 ),
-                GlassIconButton(
-                  icon: Icons.add_comment_outlined,
-                  tip: 'New chat',
-                  onTap: _newChat,
-                ),
-                const SizedBox(width: 4),
-                GlassIconButton(
-                  icon: Icons.language_rounded,
-                  tip: 'Microphone language',
-                  onTap: _pickLanguage,
-                ),
-                const SizedBox(width: 4),
                 GlassIconButton(
                   icon: Icons.settings_outlined,
                   tip: 'Settings',

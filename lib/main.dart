@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'account_screen.dart';
 import 'chat_store.dart';
@@ -28,6 +29,7 @@ import 'gen_io.dart';
 import 'gen_models.dart';
 import 'gen_service.dart';
 import 'gen_widgets.dart';
+import 'gmail_service.dart';
 import 'image_viewer.dart';
 import 'poster_compose.dart';
 import 'google_logo.dart';
@@ -78,16 +80,30 @@ class MyApp extends StatelessWidget {
           theme: ThemeData(
             useMaterial3: true,
             brightness: dark ? Brightness.dark : Brightness.light,
-            colorSchemeSeed: const Color(0xFF5B7CFA),
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF5B7CFA),
+              brightness: dark ? Brightness.dark : Brightness.light,
+            ).copyWith(
+              primary: Zt.text(dark),
+              onPrimary: Zt.bg(dark),
+              surface: Zt.surface(dark),
+              onSurface: Zt.text(dark),
+              outline: Zt.line(dark),
+            ),
             scaffoldBackgroundColor: Colors.transparent,
+            dividerColor: Zt.line(dark),
+            dialogTheme: DialogThemeData(
+              backgroundColor: Zt.surface(dark),
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            ),
           ),
           builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
             value: SystemUiOverlayStyle(
               statusBarColor: Colors.transparent,
               statusBarIconBrightness:
                   dark ? Brightness.light : Brightness.dark,
-              systemNavigationBarColor:
-                  dark ? const Color(0xFF0B1F7A) : const Color(0xFFB9D5F7),
+              systemNavigationBarColor: Zt.bg(dark),
               systemNavigationBarIconBrightness:
                   dark ? Brightness.light : Brightness.dark,
             ),
@@ -391,6 +407,10 @@ class _ChatScreenState extends State<ChatScreen> {
   http.Client _http = http.Client();
 
   bool _speechReady = false;
+  bool _micWaiting = false; // speech is still being converted to text
+  bool _micIgnore = false; // a message was sent: ignore late results of that recording
+  bool _sendWaiting = false;
+  String _nick = '';
   bool _listening = false;
   bool _loading = false;
   bool _stopRequested = false;
@@ -438,7 +458,9 @@ class _ChatScreenState extends State<ChatScreen> {
     });
 
     // Load this user's saved profile in the background (used to personalize replies).
-    ProfileService.refresh();
+    _loadNick();
+    ProfileService.refresh().then((_) => _loadNick());
+    GmailService.refresh();
 
     SharedPreferences.getInstance().then((p) {
       if (!mounted) return;
@@ -539,10 +561,9 @@ class _ChatScreenState extends State<ChatScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor:
-            dark ? const Color(0xEE1B2145) : const Color(0xEEFFFFFF),
+        backgroundColor: Zt.surface(dark),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(20),
         ),
         title: const Text('Delete this chat?'),
         actions: [
@@ -654,6 +675,22 @@ class _ChatScreenState extends State<ChatScreen> {
     if (mounted) _note('Copied');
   }
 
+  // The greeting uses the nickname the user entered in the profile (falls back to the Google name).
+  Future<void> _loadNick() async {
+    var n = '';
+    try {
+      final p = await ProfileService.loadLocal();
+      n = (p?.nickname ?? '').trim();
+      if (n.isEmpty) n = (p?.fullName ?? '').trim().split(' ').first;
+    } catch (_) {}
+    if (n.isEmpty) {
+      final md = Supabase.instance.client.auth.currentUser?.userMetadata;
+      n = ((md?['nickname'] ?? md?['full_name'] ?? md?['name'] ?? '').toString()).trim().split(' ').first;
+    }
+    if (n.isNotEmpty) n = n[0].toUpperCase() + n.substring(1);
+    if (mounted && n != _nick) setState(() => _nick = n);
+  }
+
   Future<void> _initSpeech() async {
     _speechReady = await _speech.initialize(
       onStatus: (s) {
@@ -663,11 +700,21 @@ class _ChatScreenState extends State<ChatScreen> {
           if (mounted && _listening) {
             setState(() => _listening = false);
           }
+          // The last words arrive a moment after listening stops. If they never do
+          // (bad network), stop waiting after a few seconds so Send is not blocked forever.
+          Future.delayed(const Duration(seconds: 4), () {
+            if (mounted && !_listening && _micWaiting) {
+              setState(() => _micWaiting = false);
+            }
+          });
         }
       },
       onError: (_) {
         if (mounted) {
-          setState(() => _listening = false);
+          setState(() {
+            _listening = false;
+            _micWaiting = false;
+          });
           _note('Speech recognition stopped. Please try again.');
         }
       },
@@ -705,16 +752,22 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (!mounted) return;
 
-    setState(() => _listening = true);
+    _micIgnore = false;
+    setState(() {
+      _listening = true;
+      _micWaiting = true;
+    });
 
     await _speech.listen(
       localeId: _micLocale,
       listenFor: const Duration(seconds: 60),
       pauseFor: const Duration(seconds: 4),
       onResult: (r) {
-        if (!mounted) return;
+        // After a message was sent, late results of that recording must not come back into the box.
+        if (!mounted || _micIgnore) return;
 
         setState(() {
+          if (r.finalResult) _micWaiting = false;
           _ctrl.text = r.recognizedWords;
           _ctrl.selection = TextSelection.fromPosition(
             TextPosition(offset: _ctrl.text.length),
@@ -1005,15 +1058,35 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _send() async {
     if (_loading || _preparing) return;
 
+    if (_sendWaiting) return;
+
+    // Voice input: Send waits until the speech has been fully converted to text,
+    // so a half-finished sentence is never sent.
+    if (_listening || _micWaiting) {
+      _sendWaiting = true;
+      if (_listening) {
+        setState(() => _listening = false);
+        await _speech.stop();
+      }
+      _note('Converting your voice to text...');
+      for (var i = 0; i < 60 && mounted && _micWaiting; i++) {
+        await Future.delayed(const Duration(milliseconds: 100));
+      }
+      _sendWaiting = false;
+      if (!mounted) return;
+      if (_micWaiting) {
+        _note('Your voice is still being converted. Please wait a moment and press Send again.');
+        return;
+      }
+    }
+
     final text = _ctrl.text.trim();
     final hasAtt = _pending.isNotEmpty;
 
     if (text.isEmpty && !hasAtt) return;
 
-    if (_listening) {
-      setState(() => _listening = false);
-      await _speech.stop();
-    }
+    // Anything the speech engine still reports for this recording is ignored from now on.
+    _micIgnore = true;
 
     // Plain text messages keep exactly the old fast path.
     if (!hasAtt) _ctrl.clear();
@@ -1095,6 +1168,20 @@ class _ChatScreenState extends State<ChatScreen> {
         strength: (editRoute['strength'] is num) ? (editRoute['strength'] as num).toDouble() : 0.55,
       );
       return;
+    }
+
+    // Gmail: when Gmail is connected and the message is about email, the Gmail assistant handles it.
+    if (refs.isEmpty && GmailService.connected) {
+      var followUp = false;
+      if (chat.msgs.length >= 2) {
+        final prev = chat.msgs[chat.msgs.length - 2];
+        followUp = !prev.mine && prev.info == 'Gmail';
+      }
+      if (GmailService.looksLikeMail(text, followUp: followUp)) {
+        final handled = await _gmailTurn(chat, text);
+        if (handled) return;
+        if (mounted) setState(() => _activity = 'Thinking...');
+      }
     }
 
     // Plain message: let the AI router understand what is wanted (picture, file, edit, or just chat).
@@ -1255,6 +1342,148 @@ class _ChatScreenState extends State<ChatScreen> {
     await ChatStore.save(chat);
 
     _stopRequested = false;
+  }
+
+  // ---------- Gmail ----------
+
+  // Returns true when the Gmail assistant answered (false = not about email, continue as normal chat).
+  Future<bool> _gmailTurn(Chat chat, String text) async {
+    final prior = chat.msgs
+        .where((m) => !m.isError && !m.isNotice && m.text.trim().isNotEmpty)
+        .toList();
+    if (prior.isNotEmpty) prior.removeLast(); // the message just sent
+    final tail = prior.length > 6 ? prior.sublist(prior.length - 6) : prior;
+    final history = tail
+        .map((m) => {
+              'role': m.mine ? 'user' : 'zara',
+              'text': m.text.length > 500 ? m.text.substring(0, 500) : m.text,
+            })
+        .toList();
+
+    if (mounted) setState(() => _activity = 'Checking Gmail...');
+
+    final r = await GmailService.ask(text, history);
+    if (!mounted) return true;
+
+    if (_stopRequested) {
+      setState(() {
+        chat.msgs.add(Msg(
+          'You stopped this response. No further response was generated.',
+          false,
+          isNotice: true,
+        ));
+        _loading = false;
+        _activity = '';
+      });
+      _stopRequested = false;
+      await ChatStore.save(chat);
+      return true;
+    }
+
+    if (r.fallback) return false;
+
+    setState(() {
+      chat.msgs.add(Msg(
+        r.text.trim().isEmpty ? 'Done.' : r.text,
+        false,
+        isError: r.isError,
+        info: r.isError ? null : 'Gmail',
+      ));
+      _bot = null;
+      _loading = false;
+      _activity = '';
+    });
+
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+
+    if (r.pending != null && mounted) {
+      await _confirmGmail(chat, r.pending!);
+    }
+    return true;
+  }
+
+  // Sending and permanent deleting always need the user's own OK.
+  Future<void> _confirmGmail(Chat chat, Map<String, dynamic> a) async {
+    final isDelete = a['type'] == 'delete';
+    final fg = fgOf(context);
+    final dark = isDark(context);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Zt.surface(dark),
+        title: Text(
+          isDelete ? 'Delete forever?' : 'Send this email?',
+          style: TextStyle(color: fg, fontWeight: FontWeight.w800),
+        ),
+        content: SingleChildScrollView(
+          child: isDelete
+              ? Text(
+                  '${(a['ids'] as List?)?.length ?? 0} message(s) will be deleted permanently. This cannot be undone.',
+                  style: TextStyle(color: fg),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('To: ${a['to'] ?? ''}', style: TextStyle(color: fg, fontWeight: FontWeight.w700)),
+                    if ((a['cc'] ?? '').toString().isNotEmpty)
+                      Text('Cc: ${a['cc']}', style: TextStyle(color: fg)),
+                    const SizedBox(height: 4),
+                    Text('Subject: ${a['subject'] ?? ''}', style: TextStyle(color: fg, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 10),
+                    Text((a['body'] ?? '').toString(), style: TextStyle(color: fg, height: 1.3)),
+                  ],
+                ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: isDelete ? FilledButton.styleFrom(backgroundColor: const Color(0xFFE5484D)) : null,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(isDelete ? 'Delete forever' : 'Send'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted) return;
+
+    if (ok != true) {
+      setState(() => chat.msgs.add(Msg(
+            isDelete ? 'Cancelled. Nothing was deleted.' : 'Cancelled. The email was not sent.',
+            false,
+            isNotice: true,
+          )));
+      await ChatStore.save(chat);
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _activity = isDelete ? 'Deleting...' : 'Sending email...';
+    });
+
+    final err = await GmailService.execute(a);
+    if (!mounted) return;
+
+    setState(() {
+      _loading = false;
+      _activity = '';
+      chat.msgs.add(err == null
+          ? Msg(
+              isDelete ? 'Deleted permanently.' : 'Email sent to ${a['to']} \u2705',
+              false,
+              info: 'Gmail',
+            )
+          : Msg(err, false, isError: true));
+    });
+
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
   }
 
   // ---------- image / file generation ----------
@@ -1734,6 +1963,11 @@ class _ChatScreenState extends State<ChatScreen> {
             if (ctxMap.containsKey(m)) 'attachments': ctxMap[m],
           }
       ],
+      // Short earlier messages of this chat, so the backend can keep remembering an owner
+      // verification even after it has scrolled out of the recent-message window.
+      'ownerProbe': [
+        for (final m in ok.reversed.where((m) => m.mine && m.text.length <= 300).take(150)) m.text,
+      ],
       'now': now.toIso8601String(),
       'tz': now.timeZoneName,
     });
@@ -1881,52 +2115,44 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _header(bool dark) => SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-          child: Glass(
-            radius: 26,
-            blur: 20,
-            padding: const EdgeInsets.symmetric(
-              horizontal: 8,
-              vertical: 7,
-            ),
-            child: Row(
-              children: [
-                GlassIconButton(
-                  icon: Icons.menu_rounded,
-                  tip: 'Chat history',
-                  onTap: () => _scaffoldKey.currentState?.openDrawer(),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Zara',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: fgOf(context),
-                    ),
+          padding: const EdgeInsets.fromLTRB(8, 4, 10, 4),
+          child: Row(
+            children: [
+              GlassIconButton(
+                icon: Icons.menu_rounded,
+                tip: 'Chat history',
+                onTap: () => _scaffoldKey.currentState?.openDrawer(),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  'Zara',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.2,
+                    color: fgOf(context),
                   ),
                 ),
-                GlassIconButton(
-                  icon: Icons.account_circle_outlined,
-                  tip: 'Account',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AccountScreen()),
-                  ),
+              ),
+              GlassIconButton(
+                icon: Icons.account_circle_outlined,
+                tip: 'Account',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AccountScreen()),
                 ),
-                const SizedBox(width: 6),
-                GlassIconButton(
-                  icon: Icons.settings_outlined,
-                  tip: 'Settings',
-                  onTap: _openSettings,
-                ),
-                const SizedBox(width: 6),
-                ThemePill(dark: dark, onTap: _toggleTheme),
-              ],
-            ),
+              ),
+              GlassIconButton(
+                icon: Icons.settings_outlined,
+                tip: 'Settings',
+                onTap: _openSettings,
+              ),
+              const SizedBox(width: 6),
+              ThemePill(dark: dark, onTap: _toggleTheme),
+            ],
           ),
         ),
       );
@@ -1942,12 +2168,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final playing = identical(_speaking, m);
 
     final tint = m.isError
-        ? const Color(0xFFFF6B6B)
+        ? const Color(0xFFE5484D)
         : m.isNotice
             ? const Color(0xFF8B93A7)
-            : m.mine
-                ? const Color(0xFF6C8CFF)
-                : null;
+            : null;
+    final plainReply = !m.mine && tint == null;
 
     return Column(
       crossAxisAlignment:
@@ -1961,6 +2186,12 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             child: GlassBox(
               tint: tint,
+              highlight: m.mine,
+              plain: plainReply,
+              radius: 18,
+              padding: plainReply
+                  ? const EdgeInsets.symmetric(horizontal: 2, vertical: 6)
+                  : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: m.mine
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2061,33 +2292,60 @@ class _ChatScreenState extends State<ChatScreen> {
 
   // ---------- empty screen ----------
 
+  String _greeting() {
+    final h = DateTime.now().hour;
+    if (h >= 5 && h < 12) return 'Good morning';
+    if (h == 12) return 'Good noon';
+    if (h >= 13 && h < 17) return 'Good afternoon';
+    if (h >= 17 && h < 21) return 'Good evening';
+    return 'Good night';
+  }
+
   Widget _emptyState() {
     final fg = fgOf(context);
+    final name = _nick.trim();
+    final hello = name.isEmpty ? _greeting() : '${_greeting()}, $name';
 
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const ZaraMascot(size: 104),
-          const SizedBox(height: 16),
-          Text(
-            "Hi, I'm Zara",
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              color: fg,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ZaraMascot(size: 88),
+            const SizedBox(height: 22),
+            Text(
+              hello,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 27,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                height: 1.15,
+                color: fg,
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'How can I help you today?',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
-              color: fg.withAlpha(190),
+            const SizedBox(height: 8),
+            Text(
+              "I'm Zara",
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w400,
+                color: fg.withAlpha(235),
+              ),
             ),
-          ),
-        ],
+            const SizedBox(height: 4),
+            Text(
+              'How can I help you?',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w400,
+                fontStyle: FontStyle.italic,
+                color: fg.withAlpha(115),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2146,9 +2404,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 // 2) Glass pill with the microphone INSIDE on the right.
                 Expanded(
                   child: Glass(
-                    radius: 26,
-                    blur: 20,
-                    padding: const EdgeInsets.only(left: 14, right: 2),
+                    radius: 24,
+                    padding: const EdgeInsets.only(left: 16, right: 2),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
@@ -2219,31 +2476,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       height: btn,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: busy
-                              ? const [
-                                  Color(0xFFFF5252),
-                                  Color(0xFFE53935),
-                                ]
-                              : const [
-                                  Color(0xFF3B8CFF),
-                                  Color(0xFF1666F0),
-                                ],
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: (busy ? const Color(0xFFE53935) : const Color(0xFF1666F0))
-                                .withAlpha(110),
-                            blurRadius: 14,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
+                        color: fg,
                       ),
                       child: Icon(
                         busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-                        color: Colors.white,
+                        color: Zt.bg(isDark(context)),
                         size: 24,
                       ),
                     ),
@@ -2293,7 +2530,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     return Drawer(
-      backgroundColor: Colors.transparent,
+      backgroundColor: Zt.bg(isDark(context)),
       elevation: 0,
       child: SafeArea(
         child: Padding(
@@ -2536,8 +2773,132 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   String _status = '';
+  bool _gmailBusy = false;
+  bool _gmailReady = true; // false = the backend has no Google keys yet
+  String _gmailNote = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _loadGmail();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from the browser after connecting Gmail.
+    if (state == AppLifecycleState.resumed) _loadGmail();
+  }
+
+  Future<void> _loadGmail() async {
+    final j = await GmailService.refresh();
+    if (!mounted) return;
+    setState(() {
+      if (j != null) _gmailReady = j['configured'] != false;
+    });
+  }
+
+  Future<void> _connectGmail() async {
+    setState(() {
+      _gmailBusy = true;
+      _gmailNote = '';
+    });
+    final (url, err) = await GmailService.authUrl();
+    if (!mounted) return;
+    if (url == null) {
+      setState(() {
+        _gmailBusy = false;
+        _gmailNote = err;
+      });
+      return;
+    }
+    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!mounted) return;
+    setState(() {
+      _gmailBusy = false;
+      _gmailNote = ok
+          ? 'Finish signing in with Google in the browser, then come back to Zara.'
+          : 'Could not open the browser.';
+    });
+  }
+
+  Future<void> _disconnectGmail() async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Disconnect Gmail?'),
+        content: const Text('Zara will no longer be able to read or manage your email.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Disconnect')),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    setState(() => _gmailBusy = true);
+    final ok = await GmailService.disconnect();
+    if (!mounted) return;
+    setState(() {
+      _gmailBusy = false;
+      _gmailNote = ok ? 'Gmail disconnected.' : 'Could not disconnect. Please try again.';
+    });
+  }
+
+  Widget _gmailRow(Color fg) {
+    final on = GmailService.connected;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: GlassBox(
+        radius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.mail_outline_rounded, color: fg, size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Gmail', style: TextStyle(fontSize: 15, color: fg)),
+                      Text(
+                        !_gmailReady
+                            ? 'Not set up on the backend yet'
+                            : on
+                                ? (GmailService.email.isEmpty ? 'Connected' : 'Connected: ${GmailService.email}')
+                                : 'Let Zara read and manage your email',
+                        style: TextStyle(fontSize: 12, color: fg.withAlpha(150)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_gmailBusy)
+                  const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                else if (_gmailReady)
+                  on
+                      ? OutlinedButton(onPressed: _disconnectGmail, child: const Text('Disconnect'))
+                      : FilledButton(onPressed: _connectGmail, child: const Text('Connect')),
+              ],
+            ),
+            if (_gmailNote.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(_gmailNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 
   final apps = const {
     'Gmail': Icons.mail_outline_rounded,
@@ -2686,17 +3047,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(23),
-                            gradient: const LinearGradient(
-                              colors: [
-                                Color(0xFF6C8CFF),
-                                Color(0xFF8E5CFF),
-                              ],
-                            ),
+                            color: fg,
                           ),
-                          child: const Text(
+                          child: Text(
                             'Test connection',
                             style: TextStyle(
-                              color: Colors.white,
+                              color: Zt.bg(isDark(context)),
                               fontWeight: FontWeight.w700,
                               fontSize: 16,
                             ),
@@ -2731,7 +3087,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      for (final e in apps.entries)
+                      _gmailRow(fg),
+                      for (final e in apps.entries.where((e) => e.key != 'Gmail'))
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: GlassBox(

@@ -1,5 +1,4 @@
 import 'dart:math';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 
 // false = Solar (light), true = Lunar (dark)
@@ -11,9 +10,8 @@ Color fgOf(BuildContext c) =>
 
 // ======================================================================
 //  LIQUID GLASS
-//  Clear, colourful glass: the picture behind is still visible through it (only a light blur),
-//  with bright refracting edges, a thin rainbow dispersion rim, a top gloss and an inner shadow.
-//  Everything in the app is built from the widgets below, so the effect is the same everywhere.
+//  Clear glass (no blur, no coloured borders): the picture behind stays visible and only the
+//  edges bend / reflect the light. Everything in the app is built from the widgets below.
 // ======================================================================
 
 Color _mix(Color light, Color dark, double d) => Color.lerp(light, dark, d)!;
@@ -169,8 +167,10 @@ class _WavesPainter extends CustomPainter {
 
 // ---------- the glass surface itself ----------
 
-// Paints the edges of the glass: bright refracting rim, rainbow dispersion, specular line,
-// top gloss and bottom inner shadow. (No blur filters here, so it is cheap to repaint.)
+// Clear liquid glass: NO blur and almost no fill, so the picture behind stays sharp and visible.
+// Only the EDGE of the glass is drawn: a soft bent-light band along the rim (bright where the
+// light enters, faint where it leaves), a thin fold line just inside it, and a hairline edge.
+// All white / neutral - no coloured border lines. Cheap: three strokes, no filters, no shadows.
 class _RimPainter extends CustomPainter {
   final BorderRadius radius;
   final bool dark;
@@ -183,101 +183,65 @@ class _RimPainter extends CustomPainter {
     final box = Offset.zero & size;
     final rrect = radius.toRRect(box);
     final shortest = min(size.width, size.height);
-    final rim = (shortest * 0.16).clamp(3.0, 11.0);
+    final band = (shortest * 0.14).clamp(3.0, 9.0);
 
     int al(double v) => (v.clamp(0.0, 1.0) * 255).round();
-    final k = (dark ? 0.8 : 1.0) * power;
+    final k = (dark ? 0.75 : 1.0) * power;
 
-    canvas.save();
-    canvas.clipRRect(rrect);
-
-    // 1) thick bright edge that fades inwards (the glass "thickness" bending the light)
-    for (final step in const [[1.0, 0.10], [0.62, 0.12], [0.3, 0.16]]) {
-      final wdt = rim * step[0];
-      canvas.drawRRect(
-        rrect.deflate(wdt / 2),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = wdt
-          ..shader = LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Colors.white.withAlpha(al(step[1] * 2.6 * k)),
-              Colors.white.withAlpha(al(step[1] * 0.7 * k)),
-              Colors.white.withAlpha(al(step[1] * 0.5 * k)),
-              Colors.white.withAlpha(al(step[1] * 2.0 * k)),
-            ],
-            stops: const [0.0, 0.38, 0.62, 1.0],
-          ).createShader(box),
-      );
-    }
-
-    // 2) rainbow dispersion just inside the edge
+    // 1) the bent-light band along the inside of the rim
     canvas.drawRRect(
-      rrect.deflate(rim * 0.55),
+      rrect.deflate(band / 2),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.3
+        ..strokeWidth = band
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            const Color(0xFF38E8FF).withAlpha(al(0.5 * power)),
-            const Color(0x0038E8FF),
-            const Color(0x00FF7AD9),
-            const Color(0xFFFF7AD9).withAlpha(al(0.5 * power)),
+            Colors.white.withAlpha(al(0.46 * k)),
+            Colors.white.withAlpha(al(0.07 * k)),
+            Colors.white.withAlpha(al(0.05 * k)),
+            Colors.white.withAlpha(al(0.34 * k)),
+          ],
+          stops: const [0.0, 0.34, 0.66, 1.0],
+        ).createShader(box),
+    );
+
+    // 2) a thin fold just inside the band (where the glass curves over)
+    canvas.drawRRect(
+      rrect.deflate(band + 0.8),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..shader = LinearGradient(
+          begin: Alignment.bottomRight,
+          end: Alignment.topLeft,
+          colors: [
+            Colors.white.withAlpha(al(0.16 * k)),
+            const Color(0xFF001040).withAlpha(al(dark ? 0.10 : 0.05)),
+            const Color(0xFF001040).withAlpha(al(dark ? 0.10 : 0.05)),
+            Colors.white.withAlpha(al(0.20 * k)),
           ],
           stops: const [0.0, 0.3, 0.7, 1.0],
         ).createShader(box),
     );
 
-    // 3) top gloss
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height * 0.5),
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.white.withAlpha(al((dark ? 0.12 : 0.26) * power)),
-            Colors.white.withAlpha(0),
-          ],
-        ).createShader(Rect.fromLTWH(0, 0, size.width, size.height * 0.5)),
-    );
-
-    // 4) inner shadow at the bottom (thickness)
-    canvas.drawRect(
-      Rect.fromLTWH(0, size.height * 0.6, size.width, size.height * 0.4),
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            const Color(0x00001040),
-            Color(0xFF001040).withAlpha(al(dark ? 0.22 : 0.10)),
-          ],
-        ).createShader(Rect.fromLTWH(0, size.height * 0.6, size.width, size.height * 0.4)),
-    );
-
-    canvas.restore();
-
-    // 5) crisp specular outline: bright at top-left and bottom-right, faint between
+    // 3) hairline edge
     canvas.drawRRect(
-      rrect.deflate(0.7),
+      rrect.deflate(0.5),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
+        ..strokeWidth = 1.0
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Colors.white.withAlpha(al(0.95 * power)),
-            Colors.white.withAlpha(al((dark ? 0.16 : 0.28) * power)),
-            Colors.white.withAlpha(al((dark ? 0.10 : 0.22) * power)),
-            Colors.white.withAlpha(al(0.7 * power)),
+            Colors.white.withAlpha(al(0.75 * power)),
+            Colors.white.withAlpha(al((dark ? 0.10 : 0.16) * power)),
+            Colors.white.withAlpha(al((dark ? 0.08 : 0.14) * power)),
+            Colors.white.withAlpha(al(0.55 * power)),
           ],
-          stops: const [0.0, 0.36, 0.64, 1.0],
+          stops: const [0.0, 0.3, 0.7, 1.0],
         ).createShader(box),
     );
   }
@@ -287,43 +251,14 @@ class _RimPainter extends CustomPainter {
       old.dark != dark || old.power != power || old.radius != radius;
 }
 
-// Soft shadow that is drawn only OUTSIDE the glass (so it never darkens the glass itself).
-class _OutShadowPainter extends CustomPainter {
-  final BorderRadius radius;
-  final Color color;
-  _OutShadowPainter(this.radius, this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rrect = radius.toRRect(Offset.zero & size);
-    final outside = Path.combine(
-      PathOperation.difference,
-      Path()..addRect(Rect.fromLTWH(-80, -80, size.width + 160, size.height + 160)),
-      Path()..addRRect(rrect),
-    );
-    canvas.save();
-    canvas.clipPath(outside);
-    canvas.drawRRect(
-      rrect.shift(const Offset(0, 8)),
-      Paint()
-        ..color = color
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
-    );
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_OutShadowPainter old) => old.color != color || old.radius != radius;
-}
-
 class LiquidSurface extends StatelessWidget {
   final Widget child;
   final double radius;
-  final double blur; // 0 = no backdrop filter (cheap, for items inside lists / inside other glass)
+  final double blur; // kept for compatibility; clear glass is never blurred
   final EdgeInsetsGeometry? padding;
   final Color? tint;
   final double power;
-  final bool shadow;
+  final bool shadow; // kept for compatibility; no shadows (smoother)
 
   const LiquidSurface({
     super.key,
@@ -342,72 +277,51 @@ class LiquidSurface extends StatelessWidget {
     final r = BorderRadius.circular(radius);
     final base = tint ?? Colors.white;
 
-    // The fill is very light so the colours behind show through.
-    final a1 = tint != null ? (dark ? 90 : 110) : (dark ? 36 : 105);
-    final a2 = tint != null ? (dark ? 34 : 46) : (dark ? 10 : 30);
-
-    Widget body = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: r,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            base.withAlpha((a1 * power).clamp(0, 255).round()),
-            base.withAlpha(a2),
-          ],
-        ),
-      ),
-      child: Padding(padding: padding ?? EdgeInsets.zero, child: child),
-    );
-
-    body = CustomPaint(
-      foregroundPainter: _RimPainter(r, dark, power),
-      child: body,
-    );
-
-    if (blur > 0) {
-      final sigma = (blur * 0.42).clamp(4.0, 11.0);
-      body = BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-        child: body,
-      );
-    }
-
-    body = ClipRRect(borderRadius: r, child: body);
-
-    if (!shadow) return body;
+    // Almost invisible fill: the background shows through clearly.
+    final a1 = tint != null ? (dark ? 70 : 90) : (dark ? 14 : 30);
+    final a2 = tint != null ? (dark ? 26 : 36) : (dark ? 4 : 10);
 
     return CustomPaint(
-      painter: _OutShadowPainter(
-        r,
-        dark ? const Color(0x66000820) : const Color(0x4D1E48B4),
+      foregroundPainter: _RimPainter(r, dark, power),
+      child: ClipRRect(
+        borderRadius: r,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: r,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                base.withAlpha((a1 * power).clamp(0, 255).round()),
+                base.withAlpha(a2),
+              ],
+            ),
+          ),
+          child: Padding(padding: padding ?? EdgeInsets.zero, child: child),
+        ),
       ),
-      child: body,
     );
   }
 }
 
-// ---------- liquid glass with backdrop (use for bars and panels) ----------
+// ---------- liquid glass for bars and panels ----------
 class Glass extends StatelessWidget {
   final Widget child;
   final double radius;
-  final double blur;
+  final double blur; // kept for compatibility, ignored
   final EdgeInsetsGeometry? padding;
   const Glass({
     super.key,
     required this.child,
     this.radius = 24,
-    this.blur = 18,
+    this.blur = 0,
     this.padding,
   });
 
   @override
   Widget build(BuildContext context) => LiquidSurface(
         radius: radius,
-        blur: blur,
         padding: padding,
-        shadow: true,
         child: child,
       );
 }

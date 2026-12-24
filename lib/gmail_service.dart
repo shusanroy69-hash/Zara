@@ -1,0 +1,157 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'attachment_pipeline.dart';
+import 'config.dart';
+
+// Result of asking the Gmail assistant on the backend.
+class GmailReply {
+  final bool fallback; // the message was not about email: answer it as a normal chat
+  final String text;
+  final bool isError;
+  final Map<String, dynamic>? pending; // an action that needs the user's OK (send / delete)
+  const GmailReply({this.fallback = false, this.text = '', this.isError = false, this.pending});
+}
+
+// Talks to the Worker's /gmail/* routes. No Google keys or tokens are ever on the phone.
+class GmailService {
+  static bool connected = false;
+  static String email = '';
+
+  static Future<Map<String, String>> _headers() async {
+    var token = '';
+    try {
+      token = await AttachmentPipeline.accessToken();
+    } catch (_) {
+      token = '';
+    }
+    return {
+      'content-type': 'application/json',
+      'x-app-token': appToken,
+      if (token.isNotEmpty) 'authorization': 'Bearer $token',
+    };
+  }
+
+  // Checks with the backend whether this user has connected Gmail. Returns the status map.
+  static Future<Map<String, dynamic>?> refresh() async {
+    try {
+      final r = await http
+          .get(Uri.parse('$backendUrl/gmail/status'), headers: await _headers())
+          .timeout(const Duration(seconds: 12));
+      if (r.statusCode != 200) return null;
+      final j = Map<String, dynamic>.from(jsonDecode(r.body) as Map);
+      connected = j['connected'] == true;
+      email = (j['email'] ?? '').toString();
+      return j;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // The Google sign-in address to open in the browser (null + message on failure).
+  static Future<(String?, String)> authUrl() async {
+    try {
+      final r = await http
+          .post(Uri.parse('$backendUrl/gmail/auth-url'), headers: await _headers(), body: '{}')
+          .timeout(const Duration(seconds: 15));
+      final j = jsonDecode(r.body);
+      if (r.statusCode == 200 && j is Map && j['url'] is String) return (j['url'] as String, '');
+      if (j is Map && j['error'] != null) return (null, j['error'].toString());
+      return (null, 'Could not start Gmail connect (${r.statusCode}).');
+    } catch (_) {
+      return (null, 'Could not reach the backend. Check your internet.');
+    }
+  }
+
+  static Future<bool> disconnect() async {
+    try {
+      final r = await http
+          .post(Uri.parse('$backendUrl/gmail/disconnect'), headers: await _headers(), body: '{}')
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200) {
+        connected = false;
+        email = '';
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  // Only messages that look like they are about email go to the Gmail assistant
+  // (it can still say "not mail" and hand the message back to normal chat).
+  static final RegExp _mailWords = RegExp(
+    r'gmail|g-mail|e-?mail|\bmails?\b|inbox|unread|\bdrafts?\b|\bspam\b|जीमेल|ईमेल|मेल|इनबॉक्स|इनबाक्स|ইমেইল|ইমেল|মেইল|জিমেইল|ইনবক্স',
+    caseSensitive: false,
+  );
+
+  static bool looksLikeMail(String text, {bool followUp = false}) {
+    if (!connected) return false;
+    if (_mailWords.hasMatch(text)) return true;
+    return followUp && text.length <= 220;
+  }
+
+  static Future<GmailReply> ask(String text, List<Map<String, String>> history) async {
+    try {
+      final r = await http
+          .post(
+            Uri.parse('$backendUrl/gmail/ask'),
+            headers: await _headers(),
+            body: jsonEncode({'text': text, 'history': history}),
+          )
+          .timeout(const Duration(seconds: 120));
+
+      if (r.statusCode == 401) {
+        return const GmailReply(text: 'Please sign in again.', isError: true);
+      }
+
+      final j = jsonDecode(r.body);
+      if (j is! Map) return const GmailReply(text: 'Gmail gave an unexpected answer.', isError: true);
+
+      if (j['fallback'] == true) {
+        if (j['notConnected'] == true) connected = false;
+        return const GmailReply(fallback: true);
+      }
+
+      if (j['error'] != null) {
+        final code = (j['code'] ?? '').toString();
+        if (code == 'reconnect' || code == 'not_connected') connected = false;
+        return GmailReply(text: _friendly(j['error'].toString(), code), isError: true);
+      }
+
+      return GmailReply(
+        text: (j['reply'] ?? '').toString(),
+        isError: j['error'] == true,
+        pending: j['pending'] is Map ? Map<String, dynamic>.from(j['pending'] as Map) : null,
+      );
+    } catch (_) {
+      return const GmailReply(text: 'Could not reach Gmail right now. Please try again.', isError: true);
+    }
+  }
+
+  static String _friendly(String msg, String code) {
+    if (code == 'reconnect' || code == 'not_connected') {
+      return 'Gmail is not connected any more. Open Settings > Connections > Gmail and connect again.';
+    }
+    return msg;
+  }
+
+  // Runs a confirmed action (send / permanent delete). Returns an error text, or null on success.
+  static Future<String?> execute(Map<String, dynamic> action) async {
+    try {
+      final r = await http
+          .post(
+            Uri.parse('$backendUrl/gmail/execute'),
+            headers: await _headers(),
+            body: jsonEncode({'action': action}),
+          )
+          .timeout(const Duration(seconds: 60));
+      final j = jsonDecode(r.body);
+      if (r.statusCode == 200 && j is Map && j['ok'] == true) return null;
+      if (j is Map && j['error'] != null) return _friendly(j['error'].toString(), (j['code'] ?? '').toString());
+      return 'Gmail could not do this (${r.statusCode}).';
+    } catch (_) {
+      return 'Could not reach Gmail right now. Please try again.';
+    }
+  }
+}

@@ -182,18 +182,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(18),
-          gradient: selected
-              ? const LinearGradient(colors: [Color(0xFF4F8DFF), Color(0xFF7B5CFF)])
-              : null,
-          color: selected ? null : fg.withAlpha(16),
+          color: selected ? fg : fg.withAlpha(16),
           border: Border.all(
-            color: selected ? Colors.white.withAlpha(120) : fg.withAlpha(50),
+            color: selected ? fg : fg.withAlpha(50),
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? Colors.white : fg,
+            color: selected ? Zt.bg(isDark(context)) : fg,
             fontSize: 13.5,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),
@@ -722,26 +719,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(26),
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF3F7BFF), Color(0xFF6C5CFF)],
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFF3F7BFF).withAlpha(90),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
+                      color: fg,
                     ),
                     child: _busy
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 22,
                             height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white),
+                            child: CircularProgressIndicator(strokeWidth: 2.4, color: Zt.bg(isDark(context))),
                           )
-                        : const Text(
+                        : Text(
                             'Save Profile',
-                            style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
+                            style: TextStyle(color: Zt.bg(isDark(context)), fontSize: 17, fontWeight: FontWeight.w700),
                           ),
                   ),
                 ),

@@ -131,8 +131,8 @@ Future<bool> confirmAndClearAllChats(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      backgroundColor: dark ? const Color(0xEE1B2145) : const Color(0xEEFFFFFF),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      backgroundColor: Zt.surface(dark),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: const Text('Clear all chat history?'),
       content: const Text(
         'Are you sure you want to delete all chat history? This action cannot be undone.',
@@ -388,7 +388,7 @@ class _ChatExportScreenState extends State<ChatExportScreen> {
                               onTap: _working ? null : () => _toggle(c),
                               child: GlassBox(
                                 radius: 18,
-                                tint: on ? const Color(0xFF4F8DFF) : null,
+                                highlight: on,
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                                 child: Row(
                                   children: [
@@ -455,27 +455,25 @@ class _ChatExportScreenState extends State<ChatExportScreen> {
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(26),
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFF3F7BFF), Color(0xFF6C5CFF)],
-                          ),
+                          color: fg,
                         ),
                         child: _working
-                            ? const SizedBox(
+                            ? SizedBox(
                                 width: 22,
                                 height: 22,
-                                child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white),
+                                child: CircularProgressIndicator(strokeWidth: 2.4, color: Zt.bg(isDark(context))),
                               )
-                            : const Row(
+                            : Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.download_rounded, color: Colors.white),
-                                  SizedBox(width: 8),
+                                  Icon(Icons.download_rounded, color: Zt.bg(isDark(context))),
+                                  const SizedBox(width: 8),
                                   Text(
                                     'Download Selected Chats',
                                     style: TextStyle(
-                                      color: Colors.white,
+                                      color: Zt.bg(isDark(context)),
                                       fontSize: 16.5,
-                                      fontWeight: FontWeight.w800,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ],

@@ -171,9 +171,29 @@ jobs:
         run: |
           flutter pub add --dev flutter_launcher_icons
 
-          printf 'flutter_launcher_icons:\n  android: true\n  ios: false\n  image_path: "zara_logo.png"\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "zara_icon_foreground.png"\n  adaptive_icon_foreground_inset: 0\n' > flutter_launcher_icons.yaml
+          # A NEW icon name (zara_icon) is used instead of ic_launcher, so the phone launcher
+          # cannot keep showing a cached copy of the old logo. The manifest is updated by the tool.
+          printf 'flutter_launcher_icons:\n  android: "zara_icon"\n  ios: false\n  image_path: "zara_logo.png"\n  min_sdk_android: 21\n  adaptive_icon_background: "#000000"\n  adaptive_icon_foreground: "zara_icon_foreground.png"\n  adaptive_icon_foreground_inset: 0\n' > flutter_launcher_icons.yaml
 
           dart run flutter_launcher_icons
+
+      - name: Check App Icon Files
+        run: |
+          echo "--- icon files ---"
+          ls -la android/app/src/main/res/mipmap-*/zara_icon* android/app/src/main/res/mipmap-anydpi-v26/ 2>&1 || true
+          echo "--- manifest ---"
+          grep -n 'android:icon' android/app/src/main/AndroidManifest.xml
+
+          if ! grep -q '@mipmap/zara_icon' android/app/src/main/AndroidManifest.xml; then
+            echo "Manifest does not point to zara_icon - fixing it"
+            sed -i 's|android:icon="@mipmap/[a-zA-Z_]*"|android:icon="@mipmap/zara_icon"|' android/app/src/main/AndroidManifest.xml
+          fi
+
+          if ! ls android/app/src/main/res/mipmap-*/zara_icon.png >/dev/null 2>&1; then
+            echo "ERROR: zara_icon files were not generated"
+            exit 1
+          fi
+          grep -n 'android:icon' android/app/src/main/AndroidManifest.xml
 
       - name: Get Dependencies
         run: flutter pub get

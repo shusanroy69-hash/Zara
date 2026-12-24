@@ -62,7 +62,7 @@ function timeoutSignal(ms) {
   return AbortSignal.timeout(ms);
 }
 
-async function llmText(env, system, user, opts = {}) {
+export async function llmText(env, system, user, opts = {}) {
   const { json = false, maxTokens = 600, timeout = 9000 } = opts;
   const errors = [];
 

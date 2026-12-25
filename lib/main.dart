@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:photo_manager/photo_manager.dart' show AssetEntity;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'account_screen.dart';
@@ -29,7 +30,9 @@ import 'gen_io.dart';
 import 'gen_models.dart';
 import 'gen_service.dart';
 import 'gen_widgets.dart';
+import 'device_service.dart';
 import 'gmail_service.dart';
+import 'live_ui.dart';
 import 'image_viewer.dart';
 import 'poster_compose.dart';
 import 'google_logo.dart';
@@ -461,6 +464,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _loadNick();
     ProfileService.refresh().then((_) => _loadNick());
     GmailService.refresh();
+    DeviceService.load();
 
     SharedPreferences.getInstance().then((p) {
       if (!mounted) return;
@@ -1080,6 +1084,117 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
 
+    // Phone connectors (Contacts / Gallery): a cheap keyword check first, then the AI decides.
+    Map<String, dynamic>? devicePlan;
+    final peek = _ctrl.text.trim();
+
+    if (_pending.isEmpty && peek.isNotEmpty && DeviceService.maybe(peek)) {
+      setState(() => _preparing = true);
+      devicePlan = await DeviceService.plan(peek);
+      if (mounted) setState(() => _preparing = false);
+      if (!mounted) return;
+
+      final tool0 = (devicePlan?['tool'] ?? '').toString();
+
+      // Find a photo: live scan, then "Is this the photo?"
+      if (devicePlan != null && tool0 == 'gallery_pick') {
+        final found = await DeviceService.findPhotos(
+          album: (devicePlan['album'] ?? '').toString(),
+          since: (devicePlan['since'] ?? '').toString(),
+          until: (devicePlan['until'] ?? '').toString(),
+          limit: 12,
+        );
+        if (!mounted) return;
+
+        if (found.isEmpty) {
+          _note('No matching photo was found in your gallery. Your message is still in the box.');
+          return;
+        }
+
+        final chosen = await Navigator.of(context).push<List<AssetEntity>>(
+          MaterialPageRoute(builder: (_) => PhotoFinderScreen(candidates: found, mode: 'find')),
+        );
+        if (!mounted) return;
+
+        if (chosen == null || chosen.isEmpty) {
+          _note('Okay, no photo was used. Your message is still in the box.');
+          return;
+        }
+
+        if (devicePlan['show_only'] == true) {
+          final paths = await DeviceService.pathsOf(chosen);
+          await _deviceExchange(
+            peek,
+            'Here is the photo you confirmed.',
+            {
+              'kind': 'photos',
+              'title': 'Gallery',
+              'status': 'done',
+              'steps': ['Searched your gallery', 'Found ${found.length} candidate photo(s)', 'You confirmed this photo'],
+              'paths': paths,
+              'ids': chosen.map((e) => e.id).toList(),
+            },
+          );
+          return;
+        }
+
+        final photos = await DeviceService.toAttachments(chosen);
+        if (!mounted) return;
+        if (photos.isEmpty) {
+          _note('The photo could not be opened.');
+          return;
+        }
+        _addAttachments(photos); // continues as a normal message with the photo attached
+        devicePlan = null;
+      }
+
+      // Delete photos: preview, tick, Zara asks, then Android asks once more.
+      if (devicePlan != null && tool0 == 'gallery_delete') {
+        final cnt = (devicePlan['count'] is num) ? (devicePlan['count'] as num).toInt().clamp(1, 5) : 1;
+        final found = await DeviceService.findPhotos(
+          album: (devicePlan['album'] ?? '').toString(),
+          since: (devicePlan['since'] ?? '').toString(),
+          until: (devicePlan['until'] ?? '').toString(),
+          limit: cnt,
+        );
+        if (!mounted) return;
+
+        if (found.isEmpty) {
+          _note('No matching photo was found in your gallery. Your message is still in the box.');
+          return;
+        }
+
+        final chosen = await Navigator.of(context).push<List<AssetEntity>>(
+          MaterialPageRoute(builder: (_) => PhotoFinderScreen(candidates: found, mode: 'delete')),
+        );
+        if (!mounted) return;
+
+        if (chosen == null || chosen.isEmpty) {
+          _note('Nothing was deleted. Your message is still in the box.');
+          return;
+        }
+
+        final n = await DeviceService.deletePhotos(chosen);
+        if (!mounted) return;
+
+        await _deviceExchange(
+          peek,
+          n > 0 ? 'Deleted $n photo${n == 1 ? '' : 's'} from your gallery.' : 'Nothing was deleted (the Android confirmation was declined).',
+          {
+            'kind': 'photos',
+            'title': 'Gallery',
+            'status': n > 0 ? 'done' : 'error',
+            'steps': [
+              'Searched your gallery',
+              'You selected ${chosen.length} photo(s) to delete',
+              n > 0 ? 'Deleted $n photo(s)' : 'Android confirmation was declined',
+            ],
+          },
+        );
+        return;
+      }
+    }
+
     final text = _ctrl.text.trim();
     final hasAtt = _pending.isNotEmpty;
 
@@ -1168,6 +1283,13 @@ class _ChatScreenState extends State<ChatScreen> {
         strength: (editRoute['strength'] is num) ? (editRoute['strength'] as num).toDouble() : 0.55,
       );
       return;
+    }
+
+    // Contacts / gallery questions decided above.
+    if (refs.isEmpty && devicePlan != null) {
+      final handled = await _deviceTurn(chat, text, devicePlan);
+      if (handled) return;
+      if (mounted) setState(() => _activity = 'Thinking...');
     }
 
     // Gmail: when Gmail is connected and the message is about email, the Gmail assistant handles it.
@@ -1344,6 +1466,143 @@ class _ChatScreenState extends State<ChatScreen> {
     _stopRequested = false;
   }
 
+  // ---------- phone connectors ----------
+
+  // Adds your message and Zara's reply (with a live card) to the chat, for tasks done before sending.
+  Future<void> _deviceExchange(String userText, String reply, Map<String, dynamic> live) async {
+    final chat = _chat;
+    if (chat.title == kNewChatTitle) chat.title = _makeChatTitle(userText);
+    setState(() {
+      chat.msgs.add(Msg(userText, true));
+      chat.msgs.add(Msg(reply, false, live: live, info: 'Phone'));
+      _ctrl.clear();
+      _loading = false;
+      _activity = '';
+    });
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+  }
+
+  Future<void> _deviceFinish(Chat chat, String reply, {bool error = false, Map<String, dynamic>? live}) async {
+    if (!mounted) return;
+    setState(() {
+      chat.msgs.add(Msg(reply, false, isError: error, info: error ? null : 'Phone', live: live));
+      _bot = null;
+      _loading = false;
+      _activity = '';
+    });
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+  }
+
+  // Returns true when handled here (false = carry on as a normal chat message).
+  Future<bool> _deviceTurn(Chat chat, String text, Map<String, dynamic> plan) async {
+    final tool = (plan['tool'] ?? '').toString();
+
+    try {
+      if (mounted) setState(() => _activity = 'Checking your phone...');
+
+      if (tool == 'contacts_search') {
+        final res = await DeviceService.searchContacts(
+          (plan['query'] ?? '').toString(),
+          alt: (plan['alt'] ?? '').toString(),
+        );
+        final reply = await DeviceService.answer(text, tool, res);
+        await _deviceFinish(
+          chat,
+          reply ?? (res.isEmpty ? 'No matching contact found.' : res.map((c) => '${c['name']}: ${(c['phones'] as List).join(', ')}').join('\n')),
+          live: {
+            'kind': 'contacts',
+            'title': 'Contacts',
+            'status': 'done',
+            'steps': ['Searched your contacts for "${plan['query']}"', res.isEmpty ? 'No match found' : 'Found ${res.length} contact(s)'],
+            'items': res,
+          },
+        );
+        return true;
+      }
+
+      if (tool == 'contact_call') {
+        final res = await DeviceService.searchContacts(
+          (plan['query'] ?? '').toString(),
+          alt: (plan['alt'] ?? '').toString(),
+        );
+        final withPhone = res.where((c) => (c['phones'] as List).isNotEmpty).toList();
+
+        if (withPhone.length == 1) {
+          final c = withPhone.first;
+          final number = (c['phones'] as List).first.toString();
+          final ok = await DeviceService.dial(number);
+          await _deviceFinish(
+            chat,
+            ok ? 'Opening the dialer for ${c['name']} ($number). Press the call button to call.' : 'Could not open the dialer.',
+            error: !ok,
+            live: ok
+                ? {
+                    'kind': 'contacts',
+                    'title': 'Call',
+                    'status': 'done',
+                    'steps': ['Searched your contacts for "${plan['query']}"', 'Found ${c['name']}', 'Opened the phone dialer with $number'],
+                    'items': [c],
+                  }
+                : null,
+          );
+          return true;
+        }
+
+        final reply = await DeviceService.answer(text, 'contacts_search', res);
+        await _deviceFinish(chat, reply ?? (res.isEmpty ? 'No matching contact found.' : 'Several contacts match. Please say which one.'));
+        return true;
+      }
+
+      if (tool == 'contacts_add') {
+        final name = (plan['name'] ?? '').toString();
+        final phone = (plan['phone'] ?? '').toString();
+        final email = (plan['email'] ?? '').toString();
+
+        if (mounted) setState(() => _loading = false);
+
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Save this contact?'),
+            content: Text('Name: $name\nPhone: $phone${email.isEmpty ? '' : '\nEmail: $email'}'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+            ],
+          ),
+        );
+
+        if (ok != true) {
+          await _deviceFinish(chat, 'Cancelled. The contact was not saved.');
+          return true;
+        }
+
+        final saved = await DeviceService.addContact(name, phone, email);
+        await _deviceFinish(
+          chat,
+          saved ? 'Saved $name ($phone) to your contacts.' : 'Could not save the contact. Please allow the Contacts permission.',
+          error: !saved,
+        );
+        return true;
+      }
+
+      if (tool == 'gallery_info') {
+        final info = await DeviceService.galleryInfo();
+        final reply = await DeviceService.answer(text, tool, info);
+        await _deviceFinish(chat, reply ?? 'You have ${info['total_photos'] ?? 0} photos.');
+        return true;
+      }
+    } catch (_) {
+      // fall through: answer as a normal chat message instead
+    }
+
+    return false;
+  }
+
   // ---------- Gmail ----------
 
   // Returns true when the Gmail assistant answered (false = not about email, continue as normal chat).
@@ -1362,16 +1621,47 @@ class _ChatScreenState extends State<ChatScreen> {
 
     if (mounted) setState(() => _activity = 'Checking Gmail...');
 
-    final r = await GmailService.ask(text, history);
+    // Live preview card: it fills with the real steps while the backend works.
+    final live = <String, dynamic>{
+      'kind': 'email',
+      'title': 'Gmail',
+      'status': 'running',
+      'steps': <String>[],
+    };
+    final liveMsg = Msg('', false, live: live);
+
+    setState(() {
+      chat.msgs.add(liveMsg);
+      _bot = liveMsg;
+    });
+    _scrollDown();
+
+    final hints = await DeviceService.contactHints(text);
+
+    final r = await GmailService.askLive(
+      text,
+      history,
+      hints: hints,
+      onStep: (step, data) {
+        if (!mounted) return;
+        (live['steps'] as List).add(step);
+        if (data != null) live.addAll(data);
+        LiveBus.instance.ping();
+        setState(() => _activity = step);
+        _scrollDown();
+      },
+    );
     if (!mounted) return true;
 
     if (_stopRequested) {
       setState(() {
+        chat.msgs.remove(liveMsg);
         chat.msgs.add(Msg(
           'You stopped this response. No further response was generated.',
           false,
           isNotice: true,
         ));
+        _bot = null;
         _loading = false;
         _activity = '';
       });
@@ -1380,15 +1670,33 @@ class _ChatScreenState extends State<ChatScreen> {
       return true;
     }
 
-    if (r.fallback) return false;
+    if (r.fallback) {
+      setState(() {
+        chat.msgs.remove(liveMsg);
+        _bot = null;
+      });
+      return false;
+    }
+
+    if (r.isError) {
+      setState(() {
+        chat.msgs.remove(liveMsg);
+        chat.msgs.add(Msg(r.text.trim().isEmpty ? 'Gmail could not finish this.' : r.text, false, isError: true));
+        _bot = null;
+        _loading = false;
+        _activity = '';
+      });
+      _scrollDown();
+      await ChatStore.save(chat);
+      return true;
+    }
+
+    live['status'] = r.pending != null ? 'waiting' : 'done';
+    LiveBus.instance.ping();
 
     setState(() {
-      chat.msgs.add(Msg(
-        r.text.trim().isEmpty ? 'Done.' : r.text,
-        false,
-        isError: r.isError,
-        info: r.isError ? null : 'Gmail',
-      ));
+      liveMsg.text = r.text.trim().isEmpty ? 'Done.' : r.text;
+      liveMsg.info = 'Gmail';
       _bot = null;
       _loading = false;
       _activity = '';
@@ -1399,13 +1707,21 @@ class _ChatScreenState extends State<ChatScreen> {
     await ChatStore.save(chat);
 
     if (r.pending != null && mounted) {
-      await _confirmGmail(chat, r.pending!);
+      await _confirmGmail(chat, r.pending!, live);
     }
     return true;
   }
 
   // Sending and permanent deleting always need the user's own OK.
-  Future<void> _confirmGmail(Chat chat, Map<String, dynamic> a) async {
+  Future<void> _confirmGmail(Chat chat, Map<String, dynamic> a, [Map<String, dynamic>? live]) async {
+    void liveStep(String t, {String? status}) {
+      if (live == null) return;
+      (live['steps'] as List).add(t);
+      if (status != null) live['status'] = status;
+      LiveBus.instance.ping();
+      if (mounted) setState(() {});
+    }
+
     final isDelete = a['type'] == 'delete';
     final fg = fgOf(context);
     final dark = isDark(context);
@@ -1452,6 +1768,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
 
     if (ok != true) {
+      liveStep('Cancelled by you', status: 'done');
       setState(() => chat.msgs.add(Msg(
             isDelete ? 'Cancelled. Nothing was deleted.' : 'Cancelled. The email was not sent.',
             false,
@@ -1465,9 +1782,15 @@ class _ChatScreenState extends State<ChatScreen> {
       _loading = true;
       _activity = isDelete ? 'Deleting...' : 'Sending email...';
     });
+    liveStep(isDelete ? 'You confirmed. Deleting...' : 'You confirmed. Sending the email...', status: 'running');
 
     final err = await GmailService.execute(a);
     if (!mounted) return;
+
+    liveStep(
+      err == null ? (isDelete ? 'Deleted permanently' : 'Email sent to ${a['to']}') : 'Failed: $err',
+      status: err == null ? 'done' : 'error',
+    );
 
     setState(() {
       _loading = false;
@@ -2212,10 +2535,19 @@ class _ChatScreenState extends State<ChatScreen> {
                           ),
                       ],
                     )
-                  : MessageBody(
-                      text: m.text,
-                      fg: fg,
-                    ),
+                  : (m.live != null
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            LiveCard(live: m.live!),
+                            if (m.text.trim().isNotEmpty) MessageBody(text: m.text, fg: fg),
+                          ],
+                        )
+                      : MessageBody(
+                          text: m.text,
+                          fg: fg,
+                        )),
             ),
           ),
         ),
@@ -2793,342 +3125,4 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Back from the browser after connecting Gmail.
-    if (state == AppLifecycleState.resumed) _loadGmail();
-  }
-
-  Future<void> _loadGmail() async {
-    final j = await GmailService.refresh();
-    if (!mounted) return;
-    setState(() {
-      if (j != null) _gmailReady = j['configured'] != false;
-    });
-  }
-
-  Future<void> _connectGmail() async {
-    setState(() {
-      _gmailBusy = true;
-      _gmailNote = '';
-    });
-    final (url, err) = await GmailService.authUrl();
-    if (!mounted) return;
-    if (url == null) {
-      setState(() {
-        _gmailBusy = false;
-        _gmailNote = err;
-      });
-      return;
-    }
-    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-    if (!mounted) return;
-    setState(() {
-      _gmailBusy = false;
-      _gmailNote = ok
-          ? 'Finish signing in with Google in the browser, then come back to Zara.'
-          : 'Could not open the browser.';
-    });
-  }
-
-  Future<void> _disconnectGmail() async {
-    final sure = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Disconnect Gmail?'),
-        content: const Text('Zara will no longer be able to read or manage your email.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Disconnect')),
-        ],
-      ),
-    );
-    if (sure != true || !mounted) return;
-    setState(() => _gmailBusy = true);
-    final ok = await GmailService.disconnect();
-    if (!mounted) return;
-    setState(() {
-      _gmailBusy = false;
-      _gmailNote = ok ? 'Gmail disconnected.' : 'Could not disconnect. Please try again.';
-    });
-  }
-
-  Widget _gmailRow(Color fg) {
-    final on = GmailService.connected;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: GlassBox(
-        radius: 16,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.mail_outline_rounded, color: fg, size: 22),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Gmail', style: TextStyle(fontSize: 15, color: fg)),
-                      Text(
-                        !_gmailReady
-                            ? 'Not set up on the backend yet'
-                            : on
-                                ? (GmailService.email.isEmpty ? 'Connected' : 'Connected: ${GmailService.email}')
-                                : 'Let Zara read and manage your email',
-                        style: TextStyle(fontSize: 12, color: fg.withAlpha(150)),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_gmailBusy)
-                  const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                else if (_gmailReady)
-                  on
-                      ? OutlinedButton(onPressed: _disconnectGmail, child: const Text('Disconnect'))
-                      : FilledButton(onPressed: _connectGmail, child: const Text('Connect')),
-              ],
-            ),
-            if (_gmailNote.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(_gmailNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  final apps = const {
-    'Gmail': Icons.mail_outline_rounded,
-    'WhatsApp': Icons.chat_bubble_outline_rounded,
-    'Instagram': Icons.camera_alt_outlined,
-    'Facebook': Icons.groups_outlined,
-    'YouTube': Icons.play_circle_outline_rounded,
-    'Gallery': Icons.photo_library_outlined,
-  };
-
-  Future<void> _test() async {
-    if (backendUrl.startsWith('PASTE')) {
-      setState(() {
-        _status = 'The backend address is not set yet (lib/config.dart).';
-      });
-      return;
-    }
-
-    setState(() => _status = 'Testing connection and AI speed...');
-
-    var result = '';
-
-    try {
-      final r = await http
-          .get(
-            Uri.parse('$backendUrl/health'),
-            headers: {'x-app-token': appToken},
-          )
-          .timeout(const Duration(seconds: 12));
-
-      if (r.statusCode == 401) {
-        result = 'Connected, but the app token is wrong.';
-      } else if (r.statusCode == 200) {
-        final j = jsonDecode(r.body);
-
-        result = 'Connected\n'
-            'Gemini key: ${j['gemini'] == true ? 'added' : 'missing'}\n'
-            'Groq key: ${j['groq'] == true ? 'added' : 'not added'}\n'
-            'Web search: ${j['search'] == 'tavily' ? 'ready' : 'basic only'}';
-
-        try {
-          final d = await http
-              .get(
-                Uri.parse('$backendUrl/diag'),
-                headers: {'x-app-token': appToken},
-              )
-              .timeout(const Duration(seconds: 20));
-
-          if (d.statusCode == 200) {
-            final k = jsonDecode(d.body);
-            result += '\n\nAI speed test:\n'
-                '${_speedLine('Gemini lite', k['gemini_lite'])}\n'
-                '${_speedLine('Gemini flash', k['gemini_flash'])}\n'
-                '${_speedLine('Groq 20B', k['groq_20b'])}\n'
-                '${_speedLine('Groq 120B', k['groq_120b'])}\n'
-                '${_speedLine('Cloudflare AI small', k['cf_fast'])}\n'
-                '${_speedLine('Cloudflare AI big', k['cf_big'])}';
-          } else {
-            result += '\n\nSpeed test is not in your backend yet. Update worker.js.';
-          }
-        } catch (_) {
-          result += '\n\nSpeed test timed out.';
-        }
-      } else {
-        result = 'Error ${r.statusCode}';
-      }
-    } catch (_) {
-      result = 'Could not reach the backend. Check the address in lib/config.dart.';
-    }
-
-    if (mounted) {
-      setState(() => _status = result);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final fg = fgOf(context);
-
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Column(
-        children: [
-          SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-              child: Glass(
-                radius: 26,
-                blur: 20,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 7,
-                ),
-                child: Row(
-                  children: [
-                    GlassIconButton(
-                      icon: Icons.arrow_back_rounded,
-                      tip: 'Back',
-                      onTap: () => Navigator.pop(context),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Settings',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: fg,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
-              children: [
-                Glass(
-                  radius: 24,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Zara backend',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: fg,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Your AI keys are kept on the backend, not in this app.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: fg.withAlpha(170),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Pop(
-                        onTap: _test,
-                        child: Container(
-                          height: 46,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(23),
-                            color: fg,
-                          ),
-                          child: Text(
-                            'Test connection',
-                            style: TextStyle(
-                              color: Zt.bg(isDark(context)),
-                              fontWeight: FontWeight.w700,
-                              fontSize: 16,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (_status.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          _status,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: fg,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Glass(
-                  radius: 24,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Connections',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: fg,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      _gmailRow(fg),
-                      for (final e in apps.entries.where((e) => e.key != 'Gmail'))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: GlassBox(
-                            radius: 16,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(e.value, color: fg, size: 22),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Text(
-                                    e.key,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      color: fg,
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  'Coming soon',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: fg.withAlpha(150),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
+  void 

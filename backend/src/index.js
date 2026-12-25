@@ -1,6 +1,7 @@
 import { authUser, handleProcess, buildAttachContents, ATTACH_SYSTEM } from './attachments.js';
 import { handleImage, handleFilePlan, handleRoute } from './generate.js';
 import { handleGmail, handleGmailCallback } from './gmail.js';
+import { handleDevice } from './device.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -922,6 +923,13 @@ export default {
       const user = await authUser(request, env);
       if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
       return handleGmail(request, env, user, url);
+    }
+
+    // ---------- phone connectors: contacts / gallery planning (signed-in users only) ----------
+    if (request.method === 'POST' && (url.pathname === '/device/plan' || url.pathname === '/device/answer')) {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
+      return handleDevice(request, env, user, url);
     }
 
     // ---------- attachments: read + prepare files (needs the signed-in user) ----------

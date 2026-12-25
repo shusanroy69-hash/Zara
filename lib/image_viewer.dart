@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'device_service.dart';
 import 'gen_io.dart';
 
 // Full-screen image preview: pinch to zoom, Download, Share, and X to close.
@@ -48,6 +49,20 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _saveToGallery() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _status = 'Saving to gallery';
+    });
+    final ok = await DeviceService.saveToGallery(widget.path);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _status = ok ? 'Saved to your gallery (Pictures/Zara)' : 'Could not save. Please allow Photos permission for Zara.';
+    });
   }
 
   Future<void> _share() async {
@@ -103,6 +118,11 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                     tooltip: 'Download',
                     icon: const Icon(Icons.download_rounded, color: Colors.white),
                     onPressed: _busy ? null : _download,
+                  ),
+                  IconButton(
+                    tooltip: 'Save to gallery',
+                    icon: const Icon(Icons.photo_library_outlined, color: Colors.white),
+                    onPressed: _busy ? null : _saveToGallery,
                   ),
                   IconButton(
                     tooltip: 'Share',

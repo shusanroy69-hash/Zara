@@ -26,7 +26,11 @@ function parseJson(t) {
   return null;
 }
 
-const ist = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const ist = () => {
+  const d = new Date(Date.now() + 5.5 * 3600 * 1000);
+  return `${DAYS[d.getUTCDay()]} ${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)} IST`;
+};
 
 function planSystem(caps) {
   const tools = [];
@@ -42,6 +46,17 @@ function planSystem(caps) {
       '{"tool":"gallery_pick","album":"<screenshots|camera|whatsapp|downloads|or empty for all>","count":1,"since":"<YYYY-MM-DD or empty>","until":"<YYYY-MM-DD or empty>","show_only":false}',
       '{"tool":"gallery_delete","album":"<screenshots|camera|whatsapp|downloads|or empty>","count":3,"since":"<YYYY-MM-DD or empty>","until":"<YYYY-MM-DD or empty>"}',
       '{"tool":"gallery_info"}',
+    );
+  }
+  if (caps.pcal) {
+    tools.push(
+      '{"tool":"pcal_add","title":"...","start":"YYYY-MM-DDTHH:MM","end":"<YYYY-MM-DDTHH:MM or empty>","all_day":false,"location":"","notes":"","reminder_min":30}',
+      '{"tool":"pcal_list","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}',
+    );
+  }
+  if (caps.gallery) {
+    tools.push(
+      '{"tool":"gallery_search","mode":"count|show","terms":["english keyword","synonym","..."],"person":"","since":"<YYYY-MM-DD or empty>","until":"<YYYY-MM-DD or empty>"}',
     );
   }
   tools.push('{"tool":"none"}');
@@ -61,12 +76,18 @@ RULES:
 - gallery_delete: the user asks to delete / remove photos or screenshots from the gallery (count 1 to 5; use dates/album when given).
 - gallery_info: the user asks how many photos they have, when the last photo was taken, or which albums exist.
 - Use "none" for everything else (normal chat, questions, writing, email, etc.) and whenever the needed tool is not in the list above.
+- contacts_search / contact_call: put in "query" the name EXACTLY as the user said it, even if it is only a first name or a part of a name or spelled roughly. The phone does the fuzzy matching. Put the same name written in the other script (Devanagari <-> Latin) in "alt".
+- If the user answers a numbered list ("1", "the first one", "दूसरा वाला") that is NOT a new request, answer "none".
+- pcal_add: the user wants an event / meeting / appointment / reminder put into the PHONE's own calendar (this is the default calendar). Do NOT use it when the user says "Google Calendar". "start" is 24-hour local time; if no time is given use 09:00 and all_day false; "reminder in X minutes before" goes to reminder_min (default 30).
+- pcal_list: the user asks what is in / on their phone calendar (today's plan, tomorrow, this week). Default range: today to today.
+- gallery_search: the user wants to FIND or COUNT photos by WHAT IS IN THEM (food, beach, dog, bill, document, selfie, car, text written in the photo...). "mode":"count" if they ask how many, otherwise "show". "terms" are 3 to 8 short ENGLISH words that describe what would be visible or written (include synonyms, e.g. food, dish, meal, pizza). If the user asks for photos OF a named real person, put the name in "person" (the phone cannot recognise faces) and leave terms with the name only.
+- Use gallery_pick (not gallery_search) when the photo is picked only by date/album/"last photo"/"my screenshot".
 - Never invent names or numbers. Output JSON only.`;
 }
 
 async function plan(env, d) {
-  const caps = { contacts: !!d?.caps?.contacts, gallery: !!d?.caps?.gallery };
-  if (!caps.contacts && !caps.gallery) return { tool: 'none' };
+  const caps = { contacts: !!d?.caps?.contacts, gallery: !!d?.caps?.gallery, pcal: !!d?.caps?.pcal };
+  if (!caps.contacts && !caps.gallery && !caps.pcal) return { tool: 'none' };
 
   const text = clean(d.text, 1200);
   if (!text) return { tool: 'none' };
@@ -124,6 +145,49 @@ async function plan(env, d) {
     };
   }
   if (t === 'gallery_info' && caps.gallery) return { tool: t };
+
+  if (t === 'gallery_search' && caps.gallery) {
+    const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+    const terms = (Array.isArray(a.terms) ? a.terms : [])
+      .map((x) => clean(x, 30).toLowerCase())
+      .filter(Boolean)
+      .slice(0, 8);
+    const person = clean(a.person, 60);
+    if (!terms.length && !person) return { tool: 'none' };
+    return {
+      tool: t,
+      mode: a.mode === 'count' ? 'count' : 'show',
+      terms,
+      person,
+      since: date(a.since),
+      until: date(a.until),
+    };
+  }
+
+  if (t === 'pcal_add' && caps.pcal) {
+    const title = clean(a.title, 150);
+    const start = String(a.start || '').replace(' ', 'T');
+    const dt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+    if (!title || !(dt.test(start) || dateOnly.test(start))) return { tool: 'none' };
+    const end = String(a.end || '').replace(' ', 'T');
+    const mins = parseInt(a.reminder_min);
+    return {
+      tool: t,
+      title,
+      start,
+      end: dt.test(end) ? end : '',
+      all_day: a.all_day === true || dateOnly.test(start),
+      location: clean(a.location, 150),
+      notes: clean(a.notes, 600),
+      reminder_min: Number.isFinite(mins) && mins >= 0 && mins <= 10080 ? mins : 30,
+    };
+  }
+
+  if (t === 'pcal_list' && caps.pcal) {
+    const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
+    return { tool: t, from: date(a.from), to: date(a.to) };
+  }
   return { tool: 'none' };
 }
 
@@ -141,6 +205,8 @@ Write the final answer for the user:
 - Short and phone-friendly. For contacts give name and number(s)/email clearly, one per line. Do not add numbers that are not in RESULT.
 - If RESULT is empty, say nothing was found and suggest trying another spelling.
 - For "added"/"opened" results simply confirm what happened.
+- For phone calendar results (pcal_list) list one line per event with the time; if RESULT is empty say the day is free.
+- For gallery_search RESULT: say how many matching photos were found among how many were scanned (scanned_total). If RESULT.note says people cannot be recognised, explain kindly that Zara cannot identify who is in a photo, and offer to search by what is in the picture or by text in it instead. If RESULT.partial is true, mention that only the latest photos were scanned so far.
 - Plain text, no markdown tables.`;
 
   try {

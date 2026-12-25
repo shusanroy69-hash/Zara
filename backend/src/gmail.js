@@ -390,7 +390,7 @@ function istNow() {
   return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' IST';
 }
 
-async function runAgent(env, uid, text, history) {
+async function runAgent(env, uid, text, history, hints, emit = () => {}) {
   const convo = (Array.isArray(history) ? history : [])
     .slice(-6)
     .map((h) => `${h.role === 'user' ? 'USER' : 'ZARA'}: ${clean(h.text, 500)}`)
@@ -398,7 +398,9 @@ async function runAgent(env, uid, text, history) {
 
   let log = '';
   const prompt = (extra) =>
-    `Now: ${istNow()}\n\nRecent chat:\n${convo || '(none)'}\n\nUSER (latest message): ${clean(text, 1500)}\n${extra}\nNext JSON action:`;
+    `Now: ${istNow()}\n\nRecent chat:\n${convo || '(none)'}\n\n${hints ? 'PHONE CONTACTS matching the message (use these email addresses when the user names a person; never invent others):\n' + hints + '\n\n' : ''}USER (latest message): ${clean(text, 1500)}\n${extra}\nNext JSON action:`;
+
+  emit({ t: 'step', text: 'Understanding your request...' });
 
   for (let step = 0; step < 6; step++) {
     let raw;
@@ -426,29 +428,42 @@ async function runAgent(env, uid, text, history) {
           return { fallback: true };
 
         case 'final':
+          emit({ t: 'step', text: 'Writing the answer...' });
           return { reply: String(a.reply || '').slice(0, 6000) || 'Done.' };
 
         case 'search': {
+          emit({ t: 'step', text: 'Searching your inbox: ' + clean(a.q || 'in:inbox', 60) });
           const r = await search(env, uid, String(a.q || 'in:inbox'), a.max);
+          emit({ t: 'step', text: r.length ? `Found ${r.length} message(s)` : 'No messages found' });
           log += `\n[search "${clean(a.q, 80)}"] ${r.length ? JSON.stringify(r) : 'no messages found'}\n`;
           break;
         }
         case 'read': {
+          emit({ t: 'step', text: 'Opening a mail...' });
           const r = await readMail(env, uid, String(a.id || ''));
+          emit({ t: 'step', text: 'Reading mail from ' + clean(r.from, 50), data: { from: r.from, readSubject: r.subject } });
           log += `\n[read ${a.id}] ${JSON.stringify(r)}\n`;
           break;
         }
         case 'counts': {
+          emit({ t: 'step', text: 'Checking inbox counts...' });
           log += `\n[counts] ${JSON.stringify(await counts(env, uid))}\n`;
           break;
         }
         case 'mark': {
           const op = String(a.op || '');
+          emit({ t: 'step', text: `Updating ${cleanIds(a.ids).length} message(s): ${clean(op, 12)}` });
           const n = await markMail(env, uid, a.ids, op);
+          emit({ t: 'step', text: 'Done' });
           log += `\n[mark ${op}] done for ${n} message(s)\n`;
           break;
         }
         case 'draft': {
+          emit({
+            t: 'step',
+            text: 'Writing a draft for ' + clean(a.to, 50),
+            data: { to: clean(a.to, 200), cc: clean(a.cc, 200), subject: clean(a.subject, 200), body: String(a.body || '').slice(0, 8000) },
+          });
           await saveDraft(env, uid, {
             to: a.to,
             cc: a.cc,
@@ -456,11 +471,17 @@ async function runAgent(env, uid, text, history) {
             body: a.body,
             replyToId: a.reply_to_id,
           });
+          emit({ t: 'step', text: 'Draft saved in Gmail (not sent)' });
           log += `\n[draft] saved in Gmail Drafts (not sent)\n`;
           break;
         }
         case 'send': {
           checkRecipients(a.to);
+          emit({
+            t: 'step',
+            text: 'Email to ' + clean(a.to, 50) + ' is ready. Waiting for your OK to send.',
+            data: { to: clean(a.to, 200), cc: clean(a.cc, 200), subject: clean(a.subject, 200), body: String(a.body || '').slice(0, 8000) },
+          });
           return {
             reply: String(a.say || '').slice(0, 1500) || 'Ready to send this email. Please confirm.',
             pending: {
@@ -476,6 +497,7 @@ async function runAgent(env, uid, text, history) {
         case 'delete_forever': {
           const ids = cleanIds(a.ids);
           if (!ids.length) throw new GErr('bad', 'No messages selected.');
+          emit({ t: 'step', text: `Waiting for your OK to delete ${ids.length} message(s) forever.` });
           return {
             reply: String(a.say || '').slice(0, 1500) || `Permanently delete ${ids.length} message(s)? This cannot be undone.`,
             pending: { type: 'delete', ids },
@@ -640,7 +662,36 @@ export async function handleGmail(request, env, user, url) {
       const link = await getLink(env, user.id);
       if (!link) return jsonResp({ fallback: true, notConnected: true });
 
-      return jsonResp(await runAgent(env, user.id, text, d.history));
+      const hintText = typeof d.hints === 'string' ? d.hints.slice(0, 1500) : '';
+
+      // Live mode: send each step as it happens (one JSON per line), then the final result.
+      if (d.stream === true) {
+        const { readable, writable } = new TransformStream();
+        const w = writable.getWriter();
+        const te = new TextEncoder();
+        const emit = (o) => w.write(te.encode(JSON.stringify(o) + '\n')).catch(() => {});
+
+        (async () => {
+          try {
+            const r = await runAgent(env, user.id, text, d.history, hintText, emit);
+            await emit({ t: 'done', ...r });
+          } catch (e) {
+            await emit({
+              t: 'done',
+              error: e instanceof GErr ? e.message : 'Gmail request failed. Please try again.',
+              code: e instanceof GErr ? e.code : '',
+            });
+          } finally {
+            w.close().catch(() => {});
+          }
+        })();
+
+        return new Response(readable, {
+          headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
+      }
+
+      return jsonResp(await runAgent(env, user.id, text, d.history, hintText));
     }
 
     if (p === '/gmail/execute') {

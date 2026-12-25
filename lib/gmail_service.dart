@@ -18,6 +18,8 @@ class GmailReply {
 class GmailService {
   static bool connected = false;
   static String email = '';
+  // Which Google permissions the saved login really has: calendar, tasks, drive, youtube.
+  static Map<String, bool> google = {};
 
   static Future<Map<String, String>> _headers() async {
     var token = '';
@@ -43,6 +45,10 @@ class GmailService {
       final j = Map<String, dynamic>.from(jsonDecode(r.body) as Map);
       connected = j['connected'] == true;
       email = (j['email'] ?? '').toString();
+      google = {
+        if (j['google'] is Map)
+          for (final e in (j['google'] as Map).entries) e.key.toString(): e.value == true,
+      };
       return j;
     } catch (_) {
       return null;
@@ -72,6 +78,7 @@ class GmailService {
       if (r.statusCode == 200) {
         connected = false;
         email = '';
+        google = {};
         return true;
       }
     } catch (_) {}

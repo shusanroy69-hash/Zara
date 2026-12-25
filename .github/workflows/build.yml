@@ -88,7 +88,46 @@ jobs:
 
       - name: Add Android Permissions
         run: |
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <uses-permission android:name="android.permission.WRITE_CONTACTS"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>\n    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <uses-permission android:name="android.permission.WRITE_CONTACTS"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>\n    <uses-permission android:name="android.permission.READ_CALENDAR"/>\n    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>\n    <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
+
+      - name: Add ProGuard Rules (phone calendar plugin)
+        shell: bash
+        run: |
+          printf '%s\n' \
+            '-keep class com.builttoroam.devicecalendar.** { *; }' \
+            '-keep class com.google.gson.** { *; }' \
+            '-keepattributes Signature' \
+            '-keepattributes *Annotation*' \
+            '-dontwarn com.builttoroam.devicecalendar.**' \
+            > android/app/proguard-rules.pro
+
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          for name in ("android/app/build.gradle.kts", "android/app/build.gradle"):
+              f = Path(name)
+              if not f.exists():
+                  continue
+              c = f.read_text()
+              if "proguard-rules.pro" in c:
+                  print("ProGuard rules already referenced in", name)
+                  break
+              kts = name.endswith(".kts")
+              m = re.search(r'signingConfig\s*=?\s*signingConfigs[.\w"()]*', c)
+              if not m:
+                  print("WARNING: release block not found in", name, "- ProGuard rules not linked")
+                  break
+              line = (
+                  'proguardFiles("proguard-rules.pro")'
+                  if kts
+                  else "proguardFiles 'proguard-rules.pro'"
+              )
+              c = c[: m.end()] + "\n            " + line + c[m.end():]
+              f.write_text(c)
+              print("ProGuard rules linked in", name)
+              break
+          PY
 
       - name: Configure Google Login Deep Link
         run: |

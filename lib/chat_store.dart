@@ -18,6 +18,8 @@ class Msg {
   final List<AttachmentRef> attachments; // files sent with this message (metadata only)
   // Generated content: {'k':'img','path':..}, {'k':'file','spec':{..}}, {'k':'retry','kind':..,'req':..}
   final List<Map<String, dynamic>> gen;
+  // Live task preview (email / photos / contacts): {kind, title, status, steps:[..], ...data}
+  Map<String, dynamic>? live;
   Msg(this.text, this.mine,
       {this.isError = false,
       this.isNotice = false,
@@ -26,7 +28,8 @@ class Msg {
       this.check = false,
       int? ts,
       List<AttachmentRef>? attachments,
-      List<Map<String, dynamic>>? gen})
+      List<Map<String, dynamic>>? gen,
+      this.live})
       : ts = ts ?? DateTime.now().millisecondsSinceEpoch,
         attachments = attachments ?? const [],
         gen = gen ?? [];
@@ -42,6 +45,7 @@ class Msg {
         if (check) 'v': true,
         if (attachments.isNotEmpty) 'a': attachments.map((a) => a.toJson()).toList(),
         if (gen.isNotEmpty) 'g': gen,
+        if (live != null) 'l': live,
       };
   factory Msg.fromJson(Map<String, dynamic> j) => Msg(
         j['t'] ?? '',
@@ -61,6 +65,7 @@ class Msg {
         gen: j['g'] is List
             ? (j['g'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
             : null,
+        live: j['l'] is Map ? Map<String, dynamic>.from(j['l'] as Map) : null,
       );
 }
 

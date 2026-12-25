@@ -2,6 +2,7 @@ import { authUser, handleProcess, buildAttachContents, ATTACH_SYSTEM } from './a
 import { handleImage, handleFilePlan, handleRoute } from './generate.js';
 import { handleGmail, handleGmailCallback } from './gmail.js';
 import { handleDevice } from './device.js';
+import { handleExtras } from './extras.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -914,6 +915,7 @@ export default {
         attachments: !!env.GEMINI_API_KEY,
         images: !!env.AI || !!env.AI_HORDE_API_KEY,
         gmail: !!(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET),
+        telegram: !!env.TELEGRAM_BOT_TOKEN,
         files: !!(env.GROQ_API_KEY || env.GEMINI_API_KEY || env.OPENROUTER_API_KEY || env.AI),
       });
     }
@@ -923,6 +925,13 @@ export default {
       const user = await authUser(request, env);
       if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
       return handleGmail(request, env, user, url);
+    }
+
+    // ---------- Calendar / Tasks / Drive / YouTube / Telegram (signed-in users only) ----------
+    if (url.pathname.startsWith('/extras/') || url.pathname.startsWith('/telegram/')) {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
+      return handleExtras(request, env, user, url);
     }
 
     // ---------- phone connectors: contacts / gallery planning (signed-in users only) ----------

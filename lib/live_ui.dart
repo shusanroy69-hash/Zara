@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'device_service.dart';
 import 'glass_ui.dart';
@@ -29,6 +30,16 @@ IconData _iconFor(String kind) {
       return Icons.photo_library_outlined;
     case 'contacts':
       return Icons.contacts_outlined;
+    case 'calendar':
+      return Icons.event_rounded;
+    case 'tasks':
+      return Icons.checklist_rounded;
+    case 'drive':
+      return Icons.folder_open_rounded;
+    case 'youtube':
+      return Icons.smart_display_outlined;
+    case 'telegram':
+      return Icons.send_rounded;
     default:
       return Icons.bolt_rounded;
   }
@@ -328,6 +339,54 @@ class _LiveScreenState extends State<LiveScreen> {
     );
   }
 
+  // Events, tasks, files, videos: a list of {title, sub, url}.
+  Widget _detailsView(Map<String, dynamic> l, Color fg, bool d) {
+    final rows = (l['details'] as List).whereType<Map>().toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _label('DETAILS', fg),
+        for (final r in rows)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Zt.surface(d),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Zt.line(d)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text((r['title'] ?? '').toString(), style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: fg)),
+                      if ((r['sub'] ?? '').toString().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Text(r['sub'].toString(), style: TextStyle(fontSize: 13, color: fg.withAlpha(160))),
+                        ),
+                    ],
+                  ),
+                ),
+                if ((r['url'] ?? '').toString().startsWith('http'))
+                  IconButton(
+                    tooltip: 'Open',
+                    icon: const Icon(Icons.open_in_new_rounded, size: 20),
+                    onPressed: () async {
+                      try {
+                        await launchUrl(Uri.parse(r['url'].toString()), mode: LaunchMode.externalApplication);
+                      } catch (_) {}
+                    },
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _contactsView(Map<String, dynamic> l, Color fg, bool d) {
     final items = (l['items'] is List) ? (l['items'] as List).whereType<Map>().toList() : <Map>[];
     if (items.isEmpty) return const SizedBox.shrink();
@@ -347,7 +406,10 @@ class _LiveScreenState extends State<LiveScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text((c['name'] ?? '').toString(), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: fg)),
+                Text(
+                  (c['n'] != null ? '${c['n']}. ' : '') + (c['name'] ?? '').toString(),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: fg),
+                ),
                 const SizedBox(height: 6),
                 for (final ph in (c['phones'] is List ? c['phones'] as List : const []))
                   Padding(
@@ -446,6 +508,7 @@ class _LiveScreenState extends State<LiveScreen> {
                       if (kind == 'email') _emailView(l, fg, d),
                       if (kind == 'photos') _photosView(l, fg),
                       if (kind == 'contacts') _contactsView(l, fg, d),
+                      if (l['details'] is List && (l['details'] as List).isNotEmpty) _detailsView(l, fg, d),
                     ],
                   ),
                 ),

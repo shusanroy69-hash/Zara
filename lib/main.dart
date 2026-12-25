@@ -3125,4 +3125,415 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   @override
-  void 
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from the browser after connecting Gmail.
+    if (state == AppLifecycleState.resumed) _loadGmail();
+  }
+
+  Future<void> _loadGmail() async {
+    final j = await GmailService.refresh();
+    if (!mounted) return;
+    setState(() {
+      if (j != null) _gmailReady = j['configured'] != false;
+    });
+  }
+
+  Future<void> _connectGmail() async {
+    setState(() {
+      _gmailBusy = true;
+      _gmailNote = '';
+    });
+    final (url, err) = await GmailService.authUrl();
+    if (!mounted) return;
+    if (url == null) {
+      setState(() {
+        _gmailBusy = false;
+        _gmailNote = err;
+      });
+      return;
+    }
+    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!mounted) return;
+    setState(() {
+      _gmailBusy = false;
+      _gmailNote = ok
+          ? 'Finish signing in with Google in the browser, then come back to Zara.'
+          : 'Could not open the browser.';
+    });
+  }
+
+  Future<void> _disconnectGmail() async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Disconnect Gmail?'),
+        content: const Text('Zara will no longer be able to read or manage your email.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Disconnect')),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    setState(() => _gmailBusy = true);
+    final ok = await GmailService.disconnect();
+    if (!mounted) return;
+    setState(() {
+      _gmailBusy = false;
+      _gmailNote = ok ? 'Gmail disconnected.' : 'Could not disconnect. Please try again.';
+    });
+  }
+
+  bool _devBusy = false;
+  String _devNote = '';
+
+  Future<void> _toggleDevice(bool contacts) async {
+    setState(() {
+      _devBusy = true;
+      _devNote = '';
+    });
+
+    final on = contacts ? DeviceService.contactsOn : DeviceService.galleryOn;
+    String note;
+
+    if (on) {
+      if (contacts) {
+        await DeviceService.disconnectContacts();
+      } else {
+        await DeviceService.disconnectGallery();
+      }
+      note = 'Disconnected. To remove the Android permission too, use phone Settings > Apps > Zara > Permissions.';
+    } else {
+      final ok = contacts ? await DeviceService.connectContacts() : await DeviceService.connectGallery();
+      note = ok
+          ? (contacts ? 'Contacts connected.' : 'Gallery connected.')
+          : 'Permission was not given. Allow it in the popup (or in phone Settings > Apps > Zara > Permissions).';
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _devBusy = false;
+      _devNote = note;
+    });
+  }
+
+  Widget _deviceRow(Color fg, IconData icon, String title, String hint, bool on, bool contacts) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: GlassBox(
+        radius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(icon, color: fg, size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontSize: 15, color: fg)),
+                  Text(
+                    on ? 'Connected' : hint,
+                    style: TextStyle(fontSize: 12, color: fg.withAlpha(150)),
+                  ),
+                ],
+              ),
+            ),
+            if (_devBusy)
+              const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+            else
+              on
+                  ? OutlinedButton(onPressed: () => _toggleDevice(contacts), child: const Text('Disconnect'))
+                  : FilledButton(onPressed: () => _toggleDevice(contacts), child: const Text('Connect')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _gmailRow(Color fg) {
+    final on = GmailService.connected;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: GlassBox(
+        radius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.mail_outline_rounded, color: fg, size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Gmail', style: TextStyle(fontSize: 15, color: fg)),
+                      Text(
+                        !_gmailReady
+                            ? 'Not set up on the backend yet'
+                            : on
+                                ? (GmailService.email.isEmpty ? 'Connected' : 'Connected: ${GmailService.email}')
+                                : 'Let Zara read and manage your email',
+                        style: TextStyle(fontSize: 12, color: fg.withAlpha(150)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_gmailBusy)
+                  const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                else if (_gmailReady)
+                  on
+                      ? OutlinedButton(onPressed: _disconnectGmail, child: const Text('Disconnect'))
+                      : FilledButton(onPressed: _connectGmail, child: const Text('Connect')),
+              ],
+            ),
+            if (_gmailNote.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(_gmailNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  final apps = const {
+    'Gmail': Icons.mail_outline_rounded,
+    'WhatsApp': Icons.chat_bubble_outline_rounded,
+    'Instagram': Icons.camera_alt_outlined,
+    'Facebook': Icons.groups_outlined,
+    'YouTube': Icons.play_circle_outline_rounded,
+  };
+
+  Future<void> _test() async {
+    if (backendUrl.startsWith('PASTE')) {
+      setState(() {
+        _status = 'The backend address is not set yet (lib/config.dart).';
+      });
+      return;
+    }
+
+    setState(() => _status = 'Testing connection and AI speed...');
+
+    var result = '';
+
+    try {
+      final r = await http
+          .get(
+            Uri.parse('$backendUrl/health'),
+            headers: {'x-app-token': appToken},
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (r.statusCode == 401) {
+        result = 'Connected, but the app token is wrong.';
+      } else if (r.statusCode == 200) {
+        final j = jsonDecode(r.body);
+
+        result = 'Connected\n'
+            'Gemini key: ${j['gemini'] == true ? 'added' : 'missing'}\n'
+            'Groq key: ${j['groq'] == true ? 'added' : 'not added'}\n'
+            'Web search: ${j['search'] == 'tavily' ? 'ready' : 'basic only'}';
+
+        try {
+          final d = await http
+              .get(
+                Uri.parse('$backendUrl/diag'),
+                headers: {'x-app-token': appToken},
+              )
+              .timeout(const Duration(seconds: 20));
+
+          if (d.statusCode == 200) {
+            final k = jsonDecode(d.body);
+            result += '\n\nAI speed test:\n'
+                '${_speedLine('Gemini lite', k['gemini_lite'])}\n'
+                '${_speedLine('Gemini flash', k['gemini_flash'])}\n'
+                '${_speedLine('Groq 20B', k['groq_20b'])}\n'
+                '${_speedLine('Groq 120B', k['groq_120b'])}\n'
+                '${_speedLine('Cloudflare AI small', k['cf_fast'])}\n'
+                '${_speedLine('Cloudflare AI big', k['cf_big'])}';
+          } else {
+            result += '\n\nSpeed test is not in your backend yet. Update worker.js.';
+          }
+        } catch (_) {
+          result += '\n\nSpeed test timed out.';
+        }
+      } else {
+        result = 'Error ${r.statusCode}';
+      }
+    } catch (_) {
+      result = 'Could not reach the backend. Check the address in lib/config.dart.';
+    }
+
+    if (mounted) {
+      setState(() => _status = result);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = fgOf(context);
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Column(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              child: Glass(
+                radius: 26,
+                blur: 20,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 7,
+                ),
+                child: Row(
+                  children: [
+                    GlassIconButton(
+                      icon: Icons.arrow_back_rounded,
+                      tip: 'Back',
+                      onTap: () => Navigator.pop(context),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Settings',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: fg,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+              children: [
+                Glass(
+                  radius: 24,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Zara backend',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: fg,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Your AI keys are kept on the backend, not in this app.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: fg.withAlpha(170),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Pop(
+                        onTap: _test,
+                        child: Container(
+                          height: 46,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(23),
+                            color: fg,
+                          ),
+                          child: Text(
+                            'Test connection',
+                            style: TextStyle(
+                              color: Zt.bg(isDark(context)),
+                              fontWeight: FontWeight.w700,
+                              fontSize: 16,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_status.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          _status,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: fg,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Glass(
+                  radius: 24,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Connections',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: fg,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _gmailRow(fg),
+                      _deviceRow(fg, Icons.contacts_outlined, 'Contacts', 'Find numbers, save contacts, call by name', DeviceService.contactsOn, true),
+                      _deviceRow(fg, Icons.photo_library_outlined, 'Gallery', 'Let Zara use your photos and screenshots', DeviceService.galleryOn, false),
+                      if (_devNote.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8, left: 4),
+                          child: Text(_devNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
+                        ),
+                      for (final e in apps.entries.where((e) => e.key != 'Gmail'))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: GlassBox(
+                            radius: 16,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(e.value, color: fg, size: 22),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    e.key,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      color: fg,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  'Coming soon',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: fg.withAlpha(150),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -30,7 +30,9 @@ import 'gen_io.dart';
 import 'gen_models.dart';
 import 'gen_service.dart';
 import 'gen_widgets.dart';
+import 'contact_match.dart';
 import 'device_service.dart';
+import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
 import 'image_viewer.dart';
@@ -425,6 +427,8 @@ class _ChatScreenState extends State<ChatScreen> {
   http.Client _upClient = http.Client();
 
   Msg? _bot;
+  // A numbered list Zara just showed ("which Alok?"): the next message may be the answer ("1", "the second one").
+  Map<String, dynamic>? _pick;
   Msg? _speaking;
 
   String _micLocale = 'en_IN'; // English by default (the language button was removed)
@@ -465,6 +469,7 @@ class _ChatScreenState extends State<ChatScreen> {
     ProfileService.refresh().then((_) => _loadNick());
     GmailService.refresh();
     DeviceService.load();
+    ExtraService.load().then((_) => ExtraService.telegramStatus());
 
     SharedPreferences.getInstance().then((p) {
       if (!mounted) return;
@@ -1088,6 +1093,45 @@ class _ChatScreenState extends State<ChatScreen> {
     Map<String, dynamic>? devicePlan;
     final peek = _ctrl.text.trim();
 
+    // The user is answering a numbered list ("1", "second one", "Alok wala").
+    if (_pick != null && _pending.isEmpty && peek.isNotEmpty) {
+      final opts = (_pick!['opts'] as List).whereType<Map>().toList();
+      final idx = ContactMatch.resolvePick(peek, opts.map((o) => (o['name'] ?? '').toString()).toList());
+      _pick = null;
+      if (idx != null) {
+        final hi = _hasDeva(peek);
+        if (idx < 0) {
+          await _deviceExchange(
+            peek,
+            hi ? 'ठीक है, रद्द कर दिया।' : 'Okay, cancelled.',
+            {'kind': 'contacts', 'title': 'Call', 'status': 'done', 'steps': ['Cancelled by you']},
+          );
+          return;
+        }
+        final o = opts[idx];
+        final number = (o['number'] ?? '').toString();
+        final ok = await DeviceService.dial(number);
+        await _deviceExchange(
+          peek,
+          ok
+              ? (hi
+                  ? '${o['name']} ($number) के लिए डायलर खोल दिया। कॉल का हरा बटन दबाइए।'
+                  : 'Opening the dialer for ${o['name']} ($number). Press the call button to call.')
+              : 'Could not open the dialer.',
+          {
+            'kind': 'contacts',
+            'title': 'Call',
+            'status': ok ? 'done' : 'error',
+            'steps': ['You picked number ${idx + 1}', 'Found ${o['name']}', ok ? 'Opened the phone dialer with $number' : 'Could not open the dialer'],
+            'items': [
+              {'name': o['name'], 'phones': [number], 'emails': <String>[]},
+            ],
+          },
+        );
+        return;
+      }
+    }
+
     if (_pending.isEmpty && peek.isNotEmpty && DeviceService.maybe(peek)) {
       setState(() => _preparing = true);
       devicePlan = await DeviceService.plan(peek);
@@ -1301,6 +1345,21 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       if (GmailService.looksLikeMail(text, followUp: followUp)) {
         final handled = await _gmailTurn(chat, text);
+        if (handled) return;
+        if (mounted) setState(() => _activity = 'Thinking...');
+      }
+    }
+
+    // Google Calendar / Tasks / Drive / YouTube / Telegram (only the ones the user turned on).
+    if (refs.isEmpty && ExtraService.anyEnabled) {
+      var followUp = false;
+      if (chat.msgs.length >= 2) {
+        final prev = chat.msgs[chat.msgs.length - 2];
+        followUp = !prev.mine && prev.info == 'Connectors';
+      }
+      final feats = ExtraService.featuresFor(text, followUp: followUp);
+      if (feats.isNotEmpty) {
+        final handled = await _extraTurn(chat, text, feats);
         if (handled) return;
         if (mounted) setState(() => _activity = 'Thinking...');
       }
@@ -1525,36 +1584,159 @@ class _ChatScreenState extends State<ChatScreen> {
       }
 
       if (tool == 'contact_call') {
-        final res = await DeviceService.searchContacts(
-          (plan['query'] ?? '').toString(),
-          alt: (plan['alt'] ?? '').toString(),
-        );
+        final query = (plan['query'] ?? '').toString();
+        final hi = _hasDeva(text);
+        final res = await DeviceService.searchContacts(query, alt: (plan['alt'] ?? '').toString());
         final withPhone = res.where((c) => (c['phones'] as List).isNotEmpty).toList();
 
-        if (withPhone.length == 1) {
-          final c = withPhone.first;
-          final number = (c['phones'] as List).first.toString();
+        if (withPhone.isEmpty) {
+          await _deviceFinish(
+            chat,
+            hi
+                ? 'इस नाम का कोई कॉन्टैक्ट नहीं मिला: "$query"। दूसरी स्पेलिंग से कोशिश करें।'
+                : 'I could not find a contact like "$query". Try another spelling.',
+            live: {
+              'kind': 'contacts',
+              'title': 'Call',
+              'status': 'done',
+              'steps': ['Searched your contacts for "$query"', 'No match found'],
+            },
+          );
+          return true;
+        }
+
+        final opts = DeviceService.phoneOptions(DeviceService.isClear(withPhone) ? [withPhone.first] : withPhone);
+
+        if (opts.length == 1) {
+          final o = opts.first;
+          final number = o['number'].toString();
           final ok = await DeviceService.dial(number);
           await _deviceFinish(
             chat,
-            ok ? 'Opening the dialer for ${c['name']} ($number). Press the call button to call.' : 'Could not open the dialer.',
+            ok
+                ? (hi
+                    ? '${o['name']} ($number) के लिए डायलर खोल दिया। कॉल का हरा बटन दबाइए।'
+                    : 'Opening the dialer for ${o['name']} ($number). Press the call button to call.')
+                : 'Could not open the dialer.',
             error: !ok,
             live: ok
                 ? {
                     'kind': 'contacts',
                     'title': 'Call',
                     'status': 'done',
-                    'steps': ['Searched your contacts for "${plan['query']}"', 'Found ${c['name']}', 'Opened the phone dialer with $number'],
-                    'items': [c],
+                    'steps': ['Searched your contacts for "$query"', 'Found ${o['name']}', 'Opened the phone dialer with $number'],
+                    'items': [
+                      {'name': o['name'], 'phones': [number], 'emails': o['emails'] ?? <String>[]},
+                    ],
                   }
                 : null,
           );
           return true;
         }
 
-        final reply = await DeviceService.answer(text, 'contacts_search', res);
-        await _deviceFinish(chat, reply ?? (res.isEmpty ? 'No matching contact found.' : 'Several contacts match. Please say which one.'));
+        // Several people (or numbers) fit: show a numbered list and wait for the answer.
+        _pick = {'opts': opts};
+        await _deviceFinish(
+          chat,
+          _pickText(opts, hi),
+          live: {
+            'kind': 'contacts',
+            'title': 'Which one?',
+            'status': 'waiting',
+            'steps': ['Searched your contacts for "$query"', 'Found ${opts.length} matching numbers', 'Waiting for your choice'],
+            'items': [
+              for (var i = 0; i < opts.length; i++)
+                {'n': i + 1, 'name': opts[i]['name'], 'phones': [opts[i]['number']], 'emails': opts[i]['emails'] ?? <String>[]},
+            ],
+          },
+        );
         return true;
+      }
+
+      if (tool == 'pcal_add') {
+        final hi = _hasDeva(text);
+        final title = (plan['title'] ?? '').toString();
+        final r = await DeviceService.addPhoneEvent(
+          title: title,
+          start: (plan['start'] ?? '').toString(),
+          end: (plan['end'] ?? '').toString(),
+          allDay: plan['all_day'] == true,
+          location: (plan['location'] ?? '').toString(),
+          notes: (plan['notes'] ?? '').toString(),
+          reminderMin: (plan['reminder_min'] is num) ? (plan['reminder_min'] as num).toInt() : 30,
+        );
+        final ok = r['ok'] == true;
+        final err = (r['error'] ?? '').toString();
+
+        String reply;
+        if (ok) {
+          final when = r['all_day'] == true ? '${r['start']} (all day)' : '${r['start']}';
+          final rem = (r['reminder_min'] is num && (r['reminder_min'] as num) > 0)
+              ? (hi ? '\nरिमाइंडर: ${r['reminder_min']} मिनट पहले' : '\nReminder: ${r['reminder_min']} min before')
+              : '';
+          reply = hi
+              ? 'फ़ोन के कैलेंडर में जोड़ दिया ✅\n$title\n$when$rem'
+              : 'Added to your phone calendar ✅\n$title\n$when$rem';
+        } else if (err == 'no_calendar') {
+          reply = hi
+              ? 'फ़ोन में ऐसा कैलेंडर नहीं मिला जिसमें लिख सकें। फ़ोन का Calendar ऐप एक बार खोलकर देखिए।'
+              : 'No writable calendar was found on this phone. Open the phone Calendar app once and try again.';
+        } else if (err == 'bad_date') {
+          reply = hi ? 'तारीख़ समझ नहीं आई। तारीख़ और समय के साथ दोबारा बताइए।' : 'I could not understand the date. Please say the date and time again.';
+        } else {
+          reply = hi
+              ? 'इवेंट सेव नहीं हो पाया। Settings में Phone calendar को दोबारा Connect करके Calendar की अनुमति दीजिए।'
+              : 'The event could not be saved. In Settings, connect Phone calendar again and allow the Calendar permission.';
+        }
+
+        await _deviceFinish(
+          chat,
+          reply,
+          error: !ok,
+          live: {
+            'kind': 'calendar',
+            'title': 'Phone calendar',
+            'status': ok ? 'done' : 'error',
+            'steps': ['Understood: "$title"', 'Opened your phone calendar', ok ? 'Event added' : 'Could not save the event'],
+            if (ok)
+              'details': [
+                {
+                  'title': title,
+                  'sub': [r['start'], r['location']].where((e) => e != null && e.toString().isNotEmpty).join(' · '),
+                  'url': '',
+                },
+              ],
+          },
+        );
+        return true;
+      }
+
+      if (tool == 'pcal_list') {
+        final events = await DeviceService.listPhoneEvents((plan['from'] ?? '').toString(), (plan['to'] ?? '').toString());
+        final reply = await DeviceService.answer(text, tool, events);
+        await _deviceFinish(
+          chat,
+          reply ??
+              (events.isEmpty
+                  ? 'Nothing is on your phone calendar for that time.'
+                  : events.map((e) => '${e['start']}  ${e['title']}').join('\n')),
+          live: {
+            'kind': 'calendar',
+            'title': 'Phone calendar',
+            'status': 'done',
+            'steps': ['Opened your phone calendar', events.isEmpty ? 'No events found' : 'Found ${events.length} event(s)'],
+            if (events.isNotEmpty)
+              'details': [
+                for (final e in events)
+                  {'title': e['title'], 'sub': [e['start'], e['location']].where((x) => x != null && x.toString().isNotEmpty).join(' · '), 'url': ''},
+              ],
+          },
+        );
+        return true;
+      }
+
+      if (tool == 'gallery_search') {
+        return await _gallerySearchTurn(chat, text, plan);
       }
 
       if (tool == 'contacts_add') {
@@ -1601,6 +1783,328 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     return false;
+  }
+
+  bool _hasDeva(String t) => RegExp(r'[\u0900-\u097F]').hasMatch(t);
+
+  String _pickText(List<Map<String, dynamic>> opts, bool hi) {
+    final b = StringBuffer(hi ? 'किसे कॉल करूँ? नंबर बताइए:\n' : 'Which one should I call? Tell me the number:\n');
+    for (var i = 0; i < opts.length; i++) {
+      b.writeln('${i + 1}. ${opts[i]['name']} — ${opts[i]['number']}');
+    }
+    return b.toString().trim();
+  }
+
+  // Finds photos by what is in them (objects, places, text), on the phone. Shows live progress.
+  Future<bool> _gallerySearchTurn(Chat chat, String text, Map<String, dynamic> plan) async {
+    final terms = (plan['terms'] is List) ? (plan['terms'] as List).map((e) => e.toString()).toList() : <String>[];
+    final person = (plan['person'] ?? '').toString();
+    final count = plan['mode'] == 'count';
+
+    // Zara cannot tell WHO is in a photo. Say so instead of giving a wrong count.
+    if (person.isNotEmpty) {
+      final reply = await DeviceService.answer(text, 'gallery_search', {
+        'note': 'people_not_recognised',
+        'detail': 'Zara cannot recognise who is in a photo. It can search by what is in the picture (objects, places, food, animals) or by text written in it.',
+        'asked_person': person,
+      });
+      await _deviceFinish(
+        chat,
+        reply ??
+            'I cannot recognise who is in a photo, so I cannot count photos of a person. I can search by what is in the picture (food, beach, dog...) or by text written in it.',
+        live: {
+          'kind': 'photos',
+          'title': 'Gallery search',
+          'status': 'done',
+          'steps': ['Understood: photos of "$person"', 'Zara cannot identify people in photos'],
+        },
+      );
+      return true;
+    }
+
+    final live = <String, dynamic>{
+      'kind': 'photos',
+      'title': 'Gallery search',
+      'status': 'running',
+      'steps': <String>['Looking for: ${terms.join(', ')}'],
+      'paths': <String>[],
+      'ids': <String>[],
+    };
+    final liveMsg = Msg('', false, live: live);
+    setState(() {
+      chat.msgs.add(liveMsg);
+      _bot = liveMsg;
+      _activity = 'Searching your gallery...';
+    });
+    _scrollDown();
+
+    final steps = live['steps'] as List;
+    var progressIndex = -1;
+
+    final res = await DeviceService.searchGallery(
+      terms: terms,
+      since: (plan['since'] ?? '').toString(),
+      until: (plan['until'] ?? '').toString(),
+      cancelled: () => _stopRequested,
+      onProgress: (done, total) {
+        if (!mounted) return;
+        final line = 'Looking at your photos: $done / $total';
+        if (progressIndex < 0) {
+          steps.add(line);
+          progressIndex = steps.length - 1;
+        } else {
+          steps[progressIndex] = line;
+        }
+        LiveBus.instance.ping();
+        setState(() => _activity = line);
+      },
+    );
+    if (!mounted) return true;
+
+    if (res['ok'] != true) {
+      setState(() {
+        chat.msgs.remove(liveMsg);
+        chat.msgs.add(Msg('I could not open your gallery. Please connect Gallery in Settings and allow the permission.', false, isError: true));
+        _bot = null;
+        _loading = false;
+        _activity = '';
+      });
+      await ChatStore.save(chat);
+      return true;
+    }
+
+    final matches = (res['matches'] as List).cast<AssetEntity>();
+    final scanned = (res['scanned'] as num).toInt();
+    steps.add('Found ${matches.length} matching photo(s) among $scanned scanned');
+
+    if (!count && matches.isNotEmpty) {
+      final shown = matches.take(24).toList();
+      live['paths'] = await DeviceService.pathsOf(shown);
+    }
+    live['status'] = 'done';
+    LiveBus.instance.ping();
+
+    final reply = await DeviceService.answer(text, 'gallery_search', {
+      'matching_photos': matches.length,
+      'scanned_total': scanned,
+      'partial': res['partial'] == true,
+      'mode': count ? 'count' : 'show',
+      'searched_for': terms,
+    });
+
+    if (!mounted) return true;
+    setState(() {
+      liveMsg.text = reply ?? 'Found ${matches.length} matching photo(s) among the $scanned I looked at.';
+      liveMsg.info = 'Phone';
+      _bot = null;
+      _loading = false;
+      _activity = '';
+    });
+    _stopRequested = false;
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+    return true;
+  }
+
+  // ---------- Google Calendar / Tasks / Drive / YouTube / Telegram ----------
+
+  Future<bool> _extraTurn(Chat chat, String text, List<String> features) async {
+    final prior = chat.msgs.where((m) => !m.isError && !m.isNotice && m.text.trim().isNotEmpty).toList();
+    if (prior.isNotEmpty) prior.removeLast(); // the message just sent
+    final tail = prior.length > 6 ? prior.sublist(prior.length - 6) : prior;
+    final history = tail
+        .map((m) => {
+              'role': m.mine ? 'user' : 'zara',
+              'text': m.text.length > 500 ? m.text.substring(0, 500) : m.text,
+            })
+        .toList();
+
+    ExtraService.lastFeatures = features;
+    if (mounted) setState(() => _activity = 'Checking your accounts...');
+
+    const titles = {
+      'calendar': 'Google Calendar',
+      'tasks': 'Google Tasks',
+      'drive': 'Google Drive',
+      'youtube': 'YouTube',
+      'telegram': 'Telegram',
+    };
+
+    final live = <String, dynamic>{
+      'kind': features.length == 1 ? features.first : 'extras',
+      'title': features.length == 1 ? (titles[features.first] ?? 'Zara') : 'Zara',
+      'status': 'running',
+      'steps': <String>[],
+    };
+    final liveMsg = Msg('', false, live: live);
+
+    setState(() {
+      chat.msgs.add(liveMsg);
+      _bot = liveMsg;
+    });
+    _scrollDown();
+
+    final r = await ExtraService.askLive(
+      text,
+      history,
+      features,
+      onStep: (step, data) {
+        if (!mounted) return;
+        (live['steps'] as List).add(step);
+        if (data != null) live.addAll(data);
+        LiveBus.instance.ping();
+        setState(() => _activity = step);
+        _scrollDown();
+      },
+    );
+    if (!mounted) return true;
+
+    if (_stopRequested) {
+      setState(() {
+        chat.msgs.remove(liveMsg);
+        chat.msgs.add(Msg('You stopped this response. No further response was generated.', false, isNotice: true));
+        _bot = null;
+        _loading = false;
+        _activity = '';
+      });
+      _stopRequested = false;
+      await ChatStore.save(chat);
+      return true;
+    }
+
+    if (r.fallback) {
+      setState(() {
+        chat.msgs.remove(liveMsg);
+        _bot = null;
+      });
+      return false;
+    }
+
+    if (r.isError) {
+      setState(() {
+        chat.msgs.remove(liveMsg);
+        chat.msgs.add(Msg(r.text.trim().isEmpty ? 'This could not be finished.' : r.text, false, isError: true));
+        _bot = null;
+        _loading = false;
+        _activity = '';
+      });
+      _scrollDown();
+      await ChatStore.save(chat);
+      return true;
+    }
+
+    live['status'] = r.pending != null ? 'waiting' : 'done';
+    LiveBus.instance.ping();
+
+    setState(() {
+      liveMsg.text = r.text.trim().isEmpty ? 'Done.' : r.text;
+      liveMsg.info = 'Connectors';
+      _bot = null;
+      _loading = false;
+      _activity = '';
+    });
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
+
+    if (r.pending != null && mounted) {
+      await _confirmExtra(chat, r.pending!, live);
+    }
+    return true;
+  }
+
+  // Deleting, inviting people and messaging other people always need the user's own OK.
+  Future<void> _confirmExtra(Chat chat, Map<String, dynamic> a, Map<String, dynamic> live) async {
+    void liveStep(String t, {String? status}) {
+      (live['steps'] as List).add(t);
+      if (status != null) live['status'] = status;
+      LiveBus.instance.ping();
+      if (mounted) setState(() {});
+    }
+
+    final type = (a['type'] ?? '').toString();
+    final fg = fgOf(context);
+    final dark = isDark(context);
+
+    String title;
+    String body;
+    String yes;
+    var danger = false;
+    switch (type) {
+      case 'cal_delete':
+        title = 'Delete this event?';
+        body = (a['title'] ?? '').toString().isEmpty ? 'The calendar event will be deleted.' : a['title'].toString();
+        yes = 'Delete';
+        danger = true;
+        break;
+      case 'task_delete':
+        title = 'Delete this task?';
+        body = (a['title'] ?? '').toString().isEmpty ? 'The task will be deleted.' : a['title'].toString();
+        yes = 'Delete';
+        danger = true;
+        break;
+      case 'cal_add':
+        final ev = (a['event'] is Map) ? Map<String, dynamic>.from(a['event'] as Map) : <String, dynamic>{};
+        final who = (ev['attendees'] is List) ? (ev['attendees'] as List).map((x) => (x as Map)['email']).join(', ') : '';
+        title = 'Create event and invite?';
+        body = '${ev['summary'] ?? ''}\n${((ev['start'] as Map?)?['dateTime'] ?? (ev['start'] as Map?)?['date'] ?? '').toString().replaceAll('T', ' ')}\nInvitations go by email to: $who';
+        yes = 'Create';
+        break;
+      case 'tg_send':
+        title = 'Send this Telegram message?';
+        body = 'To: ${a['chat'] ?? ''}\n\n${a['text'] ?? ''}';
+        yes = 'Send';
+        break;
+      default:
+        return;
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Zt.surface(dark),
+        title: Text(title, style: TextStyle(color: fg, fontWeight: FontWeight.w800)),
+        content: SingleChildScrollView(child: Text(body, style: TextStyle(color: fg, height: 1.3))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: danger ? FilledButton.styleFrom(backgroundColor: const Color(0xFFE5484D)) : null,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(yes),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted) return;
+
+    if (ok != true) {
+      liveStep('Cancelled by you', status: 'done');
+      setState(() => chat.msgs.add(Msg('Cancelled. Nothing was changed.', false, isNotice: true)));
+      await ChatStore.save(chat);
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _activity = 'Working...';
+    });
+    liveStep('You confirmed. Working...', status: 'running');
+
+    final err = await ExtraService.execute(a);
+    if (!mounted) return;
+
+    liveStep(err == null ? 'Done' : 'Failed: $err', status: err == null ? 'done' : 'error');
+
+    setState(() {
+      _loading = false;
+      _activity = '';
+      chat.msgs.add(err == null ? Msg('Done \u2705', false, info: 'Connectors') : Msg(err, false, isError: true));
+    });
+    _scrollDown();
+    chat.updated = DateTime.now().millisecondsSinceEpoch;
+    await ChatStore.save(chat);
   }
 
   // ---------- Gmail ----------
@@ -3132,6 +3636,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
   Future<void> _loadGmail() async {
     final j = await GmailService.refresh();
+    await ExtraService.telegramStatus();
     if (!mounted) return;
     setState(() {
       if (j != null) _gmailReady = j['configured'] != false;
@@ -3251,6 +3756,186 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     );
   }
 
+  // One settings row: icon, title, small text and a button / switch on the right.
+  Widget _connRow(Color fg, IconData icon, String title, String sub, Widget trailing) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: GlassBox(
+        radius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(icon, color: fg, size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontSize: 15, color: fg)),
+                  Text(sub, style: TextStyle(fontSize: 12, color: fg.withAlpha(150))),
+                ],
+              ),
+            ),
+            trailing,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _spinner() => const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2));
+
+  // ----- the phone's own calendar
+  Future<void> _pickPhoneCalendar() async {
+    final list = await DeviceService.phoneCalendars();
+    if (list.isEmpty || !mounted) return;
+    if (list.length == 1) {
+      await DeviceService.setPhoneCalendar(list.first['id']!, list.first['name']!);
+      return;
+    }
+    final chosen = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Which calendar should Zara use?'),
+        children: [
+          for (final c in list)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, c),
+              child: Text('${c['name']}${(c['account'] ?? '').isEmpty ? '' : '\n${c['account']}'}'),
+            ),
+        ],
+      ),
+    );
+    final c = chosen ?? list.first;
+    await DeviceService.setPhoneCalendar(c['id']!, c['name']!);
+  }
+
+  Future<void> _togglePcal() async {
+    setState(() {
+      _devBusy = true;
+      _devNote = '';
+    });
+    String note;
+    if (DeviceService.pcalOn) {
+      await DeviceService.disconnectPhoneCalendar();
+      note = 'Phone calendar disconnected.';
+    } else {
+      final ok = await DeviceService.connectPhoneCalendar();
+      if (ok) {
+        await _pickPhoneCalendar();
+        note = 'Phone calendar connected${DeviceService.pcalName.isEmpty ? '' : ': ${DeviceService.pcalName}'}.';
+      } else {
+        note = 'Permission was not given. Allow Calendar in the popup (or in phone Settings > Apps > Zara > Permissions).';
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _devBusy = false;
+      _devNote = note;
+    });
+  }
+
+  Widget _pcalRow(Color fg) {
+    final on = DeviceService.pcalOn;
+    return _connRow(
+      fg,
+      Icons.event_available_outlined,
+      'Phone calendar',
+      on
+          ? 'Connected${DeviceService.pcalName.isEmpty ? '' : ': ${DeviceService.pcalName}'}'
+          : 'Add and read events in your phone\'s own calendar',
+      _devBusy
+          ? _spinner()
+          : on
+              ? OutlinedButton(onPressed: _togglePcal, child: const Text('Disconnect'))
+              : FilledButton(onPressed: _togglePcal, child: const Text('Connect')),
+    );
+  }
+
+  // ----- Google Calendar / Tasks / Drive / YouTube (same login as Gmail)
+  Widget _googleRow(Color fg, String f, IconData icon, String title, String hint) {
+    final linked = GmailService.connected;
+    final has = GmailService.google[f] == true;
+
+    String sub;
+    Widget trailing;
+    if (!linked) {
+      sub = 'Connect Gmail first (same Google login)';
+      trailing = const SizedBox.shrink();
+    } else if (!has) {
+      sub = 'One-time reconnect needed to allow this';
+      trailing = _gmailBusy
+          ? _spinner()
+          : FilledButton(onPressed: _connectGmail, child: const Text('Reconnect'));
+    } else {
+      final on = ExtraService.switchedOn(f);
+      sub = on ? 'On' : hint;
+      trailing = Switch(
+        value: on,
+        onChanged: (v) async {
+          await ExtraService.setSwitch(f, v);
+          if (mounted) setState(() {});
+        },
+      );
+    }
+    return _connRow(fg, icon, title, sub, trailing);
+  }
+
+  // ----- Telegram
+  bool _tgBusy = false;
+
+  Future<void> _toggleTelegram() async {
+    setState(() {
+      _tgBusy = true;
+      _devNote = '';
+    });
+    String note;
+    if (ExtraService.tgLinked) {
+      final ok = await ExtraService.telegramDisconnect();
+      await ExtraService.setSwitch('telegram', false);
+      note = ok ? 'Telegram disconnected.' : 'Could not disconnect. Please try again.';
+    } else {
+      final (url, err) = await ExtraService.telegramLink();
+      if (url == null) {
+        note = err;
+      } else {
+        note = 'Telegram is opening. Press START in the chat with the Zara bot, then come back here.';
+        try {
+          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+          await ExtraService.setSwitch('telegram', true);
+        } catch (_) {
+          note = 'Could not open Telegram. Is it installed?';
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _tgBusy = false;
+      _devNote = note;
+    });
+  }
+
+  Widget _telegramRow(Color fg) {
+    final linked = ExtraService.tgLinked;
+    return _connRow(
+      fg,
+      Icons.send_rounded,
+      'Telegram',
+      !ExtraService.tgConfigured
+          ? 'Not set up on the backend yet'
+          : linked
+              ? (ExtraService.tgName.isEmpty ? 'Connected' : 'Connected: ${ExtraService.tgName}')
+              : 'Send yourself messages, read your bot\'s messages',
+      !ExtraService.tgConfigured
+          ? const SizedBox.shrink()
+          : _tgBusy
+              ? _spinner()
+              : linked
+                  ? OutlinedButton(onPressed: _toggleTelegram, child: const Text('Disconnect'))
+                  : FilledButton(onPressed: _toggleTelegram, child: const Text('Connect')),
+    );
+  }
+
   Widget _gmailRow(Color fg) {
     final on = GmailService.connected;
     return Padding(
@@ -3304,7 +3989,6 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     'WhatsApp': Icons.chat_bubble_outline_rounded,
     'Instagram': Icons.camera_alt_outlined,
     'Facebook': Icons.groups_outlined,
-    'YouTube': Icons.play_circle_outline_rounded,
   };
 
   Future<void> _test() async {
@@ -3487,7 +4171,13 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       const SizedBox(height: 10),
                       _gmailRow(fg),
                       _deviceRow(fg, Icons.contacts_outlined, 'Contacts', 'Find numbers, save contacts, call by name', DeviceService.contactsOn, true),
-                      _deviceRow(fg, Icons.photo_library_outlined, 'Gallery', 'Let Zara use your photos and screenshots', DeviceService.galleryOn, false),
+                      _deviceRow(fg, Icons.photo_library_outlined, 'Gallery', 'Use, find and count photos (by what is in them)', DeviceService.galleryOn, false),
+                      _pcalRow(fg),
+                      _googleRow(fg, 'calendar', Icons.event_rounded, 'Google Calendar', 'Events in your Google Calendar'),
+                      _googleRow(fg, 'tasks', Icons.checklist_rounded, 'Google Tasks', 'Your to-do list'),
+                      _googleRow(fg, 'drive', Icons.folder_open_rounded, 'Google Drive', 'Find, read and save files'),
+                      _googleRow(fg, 'youtube', Icons.smart_display_outlined, 'YouTube', 'Search videos, your playlists and likes'),
+                      _telegramRow(fg),
                       if (_devNote.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8, left: 4),

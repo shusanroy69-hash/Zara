@@ -2768,6 +2768,11 @@ class _ChatScreenState extends State<ChatScreen> {
       if (recent[i].mine && recent[i].attachments.isNotEmpty) withFiles.add(recent[i]);
     }
 
+    // every backend call needs the signed-in user's login
+    try {
+      bearer = await AttachmentPipeline.accessToken();
+    } catch (_) {}
+
     if (withFiles.isNotEmpty) {
       try {
         bearer = await AttachmentPipeline.accessToken();
@@ -2870,7 +2875,7 @@ class _ChatScreenState extends State<ChatScreen> {
             }
 
             return Reply(
-              'The app token does not match the backend. Check lib/config.dart and the APP_TOKEN secret.',
+              'Your login could not be verified. Please sign out and sign in again with Google.',
               true,
             );
           }

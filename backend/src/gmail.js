@@ -48,12 +48,12 @@ const toB64Url = (bytes) => toB64(bytes).replace(/\+/g, '-').replace(/\//g, '_')
 const fromB64Url = (s) => fromB64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
 
 async function hmac(env, text) {
-  const key = await crypto.subtle.importKey('raw', enc.encode('zara-gmail-state:' + env.APP_TOKEN), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', enc.encode('zara-gmail-state:' + (env.SERVER_SECRET || env.APP_TOKEN || '')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return toB64Url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(text))));
 }
 
 async function aesKey(env) {
-  const raw = await crypto.subtle.digest('SHA-256', enc.encode('zara-gmail-token:' + env.APP_TOKEN));
+  const raw = await crypto.subtle.digest('SHA-256', enc.encode('zara-gmail-token:' + (env.SERVER_SECRET || env.APP_TOKEN || '')));
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 async function encrypt(env, text) {
@@ -629,7 +629,7 @@ export async function handleGmailCallback(request, env, url) {
   }
 }
 
-// Signed-in routes (x-app-token + Supabase login already checked by the caller).
+// Signed-in routes (Supabase login already checked by the caller).
 export async function handleGmail(request, env, user, url) {
   const p = url.pathname;
 

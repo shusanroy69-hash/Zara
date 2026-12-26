@@ -890,18 +890,15 @@ export default {
       });
     }
 
-    if (!env.APP_TOKEN) {
-      return json({ error: 'APP_TOKEN is not set in the backend.' }, 500);
-    }
-
-    // Google sends the browser here after the user allows Gmail (no app token possible; the
-    // request is protected by a signed, expiring state value instead).
+    // Google sends the browser here after the user allows access (no login header is possible;
+    // the request is protected by a signed, expiring state value instead).
     if (request.method === 'GET' && url.pathname === '/gmail/callback') {
       return handleGmailCallback(request, env, url);
     }
 
-    if (request.headers.get('x-app-token') !== env.APP_TOKEN) {
-      return json({ error: 'Wrong app token.' }, 401);
+    // Everything else needs a signed-in Zara user (Supabase login). No secret lives in the app.
+    if (!(await authUser(request, env))) {
+      return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
     }
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -918,6 +915,10 @@ export default {
         telegram: !!env.TELEGRAM_BOT_TOKEN,
         files: !!(env.GROQ_API_KEY || env.GEMINI_API_KEY || env.OPENROUTER_API_KEY || env.AI),
       });
+    }
+
+    if ((url.pathname.startsWith('/gmail/') || url.pathname.startsWith('/telegram/')) && !(env.SERVER_SECRET || env.APP_TOKEN)) {
+      return json({ error: 'SERVER_SECRET is not set in the backend.' }, 500);
     }
 
     // ---------- Gmail connector (signed-in users only) ----------

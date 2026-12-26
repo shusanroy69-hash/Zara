@@ -399,7 +399,7 @@ async function ytPlaylist(env, uid, id) {
 
 // ---------------------------------------------------------------- Telegram (bot)
 async function hmacHex(env, text) {
-  const key = await crypto.subtle.importKey('raw', enc.encode('zara-telegram:' + env.APP_TOKEN), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', enc.encode('zara-telegram:' + (env.SERVER_SECRET || env.APP_TOKEN || '')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(text)));
   return Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
 }

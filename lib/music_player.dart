@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
+import 'extra_service.dart';
 import 'glass_ui.dart';
 import 'media_control.dart';
 
@@ -201,11 +202,34 @@ class MusicController extends ChangeNotifier {
       liveTitle = '';
       errorText = '';
       _load();
-    } else if (auto) {
-      playing = false;
-      _awake();
+    } else {
+      _more();
     }
     notifyListeners();
+  }
+
+  bool _fetching = false;
+
+  // At the end of the list: find more songs like the current one and continue.
+  Future<void> _more() async {
+    if (_fetching || !active) return;
+    _fetching = true;
+    note = 'Finding the next song...';
+    notifyListeners();
+    final title = liveTitle.isNotEmpty ? liveTitle : (current['title'] ?? '');
+    final base = title.split(RegExp(r'[|\-(\[]')).first.trim();
+    final items = await ExtraService.ytQueue('$base song', [for (final e in queue) e['id'] ?? '']);
+    _fetching = false;
+    if (!active) return;
+    if (items.isEmpty) {
+      note = 'No more songs found.';
+      playing = false;
+      _awake();
+      notifyListeners();
+      return;
+    }
+    queue.addAll(items);
+    next();
   }
 
   void previous() {

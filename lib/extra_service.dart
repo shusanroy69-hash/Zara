@@ -126,6 +126,31 @@ class ExtraService {
     );
   }
 
+  // More songs for the in-app player's Next button.
+  static Future<List<Map<String, String>>> ytQueue(String q, List<String> exclude) async {
+    try {
+      final r = await http
+          .post(
+            Uri.parse('$backendUrl/extras/ytqueue'),
+            headers: await _headers(),
+            body: jsonEncode({'q': q, 'exclude': exclude}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (r.statusCode != 200) return [];
+      final j = jsonDecode(r.body);
+      final l = (j is Map && j['items'] is List) ? j['items'] as List : [];
+      final out = <Map<String, String>>[];
+      for (final x in l) {
+        if (x is Map && (x['id'] ?? '').toString().isNotEmpty) {
+          out.add({'id': x['id'].toString(), 'title': (x['title'] ?? '').toString()});
+        }
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
   static Future<GmailReply> ask(String text, List<Map<String, String>> history, List<String> features) async {
     try {
       final r = await http

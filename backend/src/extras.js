@@ -843,6 +843,21 @@ export async function handleExtras(request, env, user, url) {
       return jsonResp({ ok: true });
     }
 
+    // ----- songs to queue after the current one (used by the in-app player's Next button)
+    if (p === '/extras/ytqueue') {
+      let d;
+      try {
+        d = await request.json();
+      } catch (_) {
+        return jsonResp({ error: 'Bad request.' }, 400);
+      }
+      const q = typeof d.q === 'string' ? d.q.slice(0, 120) : '';
+      const skip = new Set(Array.isArray(d.exclude) ? d.exclude.map(String) : []);
+      if (!q.trim()) return jsonResp({ items: [] });
+      const r = await ytSearch(env, user.id, { kind: 'video', q, max: 10 });
+      return jsonResp({ items: r.filter((x) => x.id && !skip.has(x.id)).map((x) => ({ id: x.id, title: x.title })) });
+    }
+
     // ----- Calendar / Tasks / Drive / YouTube / Telegram assistant
     if (p === '/extras/ask') {
       let d;

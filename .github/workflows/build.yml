@@ -240,6 +240,52 @@ jobs:
           fi
           grep -n 'android:icon' android/app/src/main/AndroidManifest.xml
 
+      - name: Add Media Control (pause / next / stop for other apps)
+        run: |
+          python3 - <<'PY'
+          import glob, re
+          files = glob.glob("android/app/src/main/**/MainActivity.*", recursive=True)
+          if not files:
+              print("WARNING: MainActivity not found - media control skipped")
+              raise SystemExit(0)
+          path = files[0]
+          if not path.endswith(".kt"):
+              print("WARNING: MainActivity is not Kotlin - media control skipped")
+              raise SystemExit(0)
+          src = open(path).read()
+          m = re.search(r"^package\s+[\w.]+", src, re.M)
+          pkg = m.group(0) if m else "package com.example.my_agent"
+          code = pkg + """
+
+          import android.content.Context
+          import android.media.AudioManager
+          import android.view.KeyEvent
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zara/media").setMethodCallHandler { call, result ->
+                      if (call.method == "key") {
+                          val code = call.argument<Int>("code") ?: 0
+                          val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                          am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                          am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                          result.success(true)
+                      } else {
+                          result.notImplemented()
+                      }
+                  }
+              }
+          }
+          """
+          import textwrap
+          open(path, "w").write(textwrap.dedent(code).lstrip("\n"))
+          print("Media control added to", path)
+          PY
+
       - name: Get Dependencies
         run: flutter pub get
 

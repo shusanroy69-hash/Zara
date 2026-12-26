@@ -49,6 +49,11 @@ class MusicController extends ChangeNotifier {
   Duration dur = Duration.zero;
   String liveTitle = '';
   String errorText = '';
+  String note = ''; // short status such as 'Waiting - an ad may be playing'
+  Timer? _watch;
+  Duration _lastPos = Duration.zero;
+  int _stall = 0;
+  bool _adHint = false;
 
   bool get active => index >= 0 && index < queue.length;
   Map<String, String> get current => active ? queue[index] : const {};
@@ -92,6 +97,34 @@ class MusicController extends ChangeNotifier {
     });
   }
 
+  void _startWatch() {
+    _watch ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!active || errorText.isNotEmpty) return;
+      if (playing && pos == _lastPos) {
+        _stall++;
+      } else {
+        _stall = 0;
+      }
+      _lastPos = pos;
+      final hint = playing && _stall >= 4;
+      if (hint != _adHint) {
+        _adHint = hint;
+        note = hint
+            ? 'Waiting... an ad may be playing. Tap Skip on the video below.'
+            : (pos.inSeconds > 0 ? 'Ad finished or skipped.' : '');
+        notifyListeners();
+        if (!hint && note.isNotEmpty) {
+          Timer(const Duration(seconds: 4), () {
+            if (!_adHint && note == 'Ad finished or skipped.') {
+              note = '';
+              notifyListeners();
+            }
+          });
+        }
+      }
+    });
+  }
+
   void _awake() {
     try {
       WakelockPlus.toggle(enable: playing);
@@ -131,7 +164,11 @@ class MusicController extends ChangeNotifier {
     } else {
       _yt!.loadVideoById(videoId: id);
     }
-    playing = true;
+    playing = false;
+    note = '';
+    _stall = 0;
+    _adHint = false;
+    _startWatch();
     _awake();
   }
 
@@ -186,6 +223,9 @@ class MusicController extends ChangeNotifier {
     try {
       _yt?.pauseVideo();
     } catch (_) {}
+    _watch?.cancel();
+    _watch = null;
+    note = '';
     index = -1;
     playing = false;
     locked = false;
@@ -269,7 +309,7 @@ class MusicBar extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          m.errorText.isNotEmpty ? m.errorText : (m.playing ? 'Playing' : 'Paused'),
+                          m.errorText.isNotEmpty ? m.errorText : (m.note.isNotEmpty ? m.note : (m.playing ? 'Playing' : 'Paused')),
                           style: TextStyle(fontSize: 11.5, color: fg.withAlpha(150)),
                         ),
                       ],
@@ -338,28 +378,19 @@ class MusicBar extends StatelessWidget {
                       } catch (_) {}
                     },
                   ),
-                  IconButton(
-                    tooltip: m.showVideo ? 'Hide video' : 'Show video (for ads)',
-                    icon: Icon(m.showVideo ? Icons.videocam_off_outlined : Icons.videocam_outlined),
-                    onPressed: m.toggleVideo,
-                  ),
                 ],
               ),
-              // The real player must stay alive to play. Hidden it is only a few pixels tall.
-              ClipRect(
-                child: SizedBox(
-                  height: m.showVideo ? 190 : 2,
-                  child: YoutubePlayer(controller: m.yt!, aspectRatio: 16 / 9),
-                ),
-              ),
-              if (m.showVideo)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, right: 6),
-                  child: Text(
-                    'If an ad is playing, tap its own Skip button when it appears.',
-                    style: TextStyle(fontSize: 11, color: fg.withAlpha(150)),
+              // YouTube only plays in a player at least 200 px high, so it stays visible. Ads show
+              // their own Skip button here.
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: LayoutBuilder(
+                  builder: (context, c) => SizedBox(
+                    height: 200,
+                    child: YoutubePlayer(controller: m.yt!, aspectRatio: c.maxWidth / 200),
                   ),
                 ),
+              ),
             ],
           ),
         );

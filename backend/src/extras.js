@@ -324,7 +324,7 @@ const num = (n) => (n === undefined ? '' : String(n));
 
 async function ytSearch(env, uid, a) {
   const kind = ['video', 'channel', 'playlist'].includes(a.kind) ? a.kind : 'video';
-  const r = await gapi(env, uid, `${YT}/search?` + qs({ part: 'snippet', type: kind, q: clean(a.q, 120), maxResults: Math.min(Math.max(parseInt(a.max) || 6, 1), 10) }));
+  const r = await gapi(env, uid, `${YT}/search?` + qs({ part: 'snippet', type: kind, q: clean(a.q, 120), ...(kind === 'video' ? { videoEmbeddable: 'true', videoSyndicated: 'true' } : {}), maxResults: Math.min(Math.max(parseInt(a.max) || 6, 1), 10) }));
   return (r?.items || []).map((i) => {
     const id = i.id?.videoId || i.id?.channelId || i.id?.playlistId || '';
     return {

@@ -218,7 +218,14 @@ class MusicController extends ChangeNotifier {
     notifyListeners();
     final title = liveTitle.isNotEmpty ? liveTitle : (current['title'] ?? '');
     final base = title.split(RegExp(r'[|\-(\[]')).first.trim();
-    final items = await ExtraService.ytQueue('$base song', [for (final e in queue) e['id'] ?? '']);
+    // other uploads of the SAME song (lyric video, official video...) must not count as "next"
+    String norm(String t) => t.split(RegExp(r'[|\-(\[]')).first.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u0900-\u097F]'), '');
+    final played = {for (final e in queue) norm(e['title'] ?? ''), norm(title)}..remove('');
+    final raw = await ExtraService.ytQueue('$base similar songs', [for (final e in queue) e['id'] ?? '']);
+    final items = [
+      for (final x in raw)
+        if (!played.contains(norm(x['title'] ?? ''))) x
+    ];
     _fetching = false;
     if (!active) return;
     if (items.isEmpty) {
@@ -234,7 +241,7 @@ class MusicController extends ChangeNotifier {
 
   void previous() {
     if (!active) return;
-    if (pos.inSeconds > 4 || index == 0) {
+    if (index == 0) {
       _yt?.seekTo(seconds: 0, allowSeekAhead: true);
     } else {
       index--;

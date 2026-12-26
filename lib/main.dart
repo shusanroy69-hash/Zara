@@ -2846,7 +2846,6 @@ class _ChatScreenState extends State<ChatScreen> {
         );
 
         req.headers['Content-Type'] = 'application/json';
-        req.headers['x-app-token'] = appToken;
         if (bearer != null) req.headers['Authorization'] = 'Bearer $bearer';
         req.body = body;
 
@@ -4035,15 +4034,17 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     var result = '';
 
     try {
+      final tok = await AttachmentPipeline.accessToken();
+      final authH = <String, String>{if (tok.isNotEmpty) 'Authorization': 'Bearer $tok'};
       final r = await http
           .get(
             Uri.parse('$backendUrl/health'),
-            headers: {'x-app-token': appToken},
+            headers: authH,
           )
           .timeout(const Duration(seconds: 12));
 
       if (r.statusCode == 401) {
-        result = 'Connected, but the app token is wrong.';
+        result = 'Connected, but your login could not be verified. Please sign in again.';
       } else if (r.statusCode == 200) {
         final j = jsonDecode(r.body);
 
@@ -4056,7 +4057,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
           final d = await http
               .get(
                 Uri.parse('$backendUrl/diag'),
-                headers: {'x-app-token': appToken},
+                headers: authH,
               )
               .timeout(const Duration(seconds: 20));
 

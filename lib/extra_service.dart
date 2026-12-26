@@ -110,7 +110,6 @@ class ExtraService {
     }
     return {
       'content-type': 'application/json',
-      'x-app-token': appToken,
       if (token.isNotEmpty) 'authorization': 'Bearer $token',
     };
   }

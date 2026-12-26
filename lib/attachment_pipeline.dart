@@ -161,7 +161,6 @@ class AttachmentPipeline {
 
   static Map<String, String> _headers(String token) => {
         'Content-Type': 'application/json',
-        'x-app-token': appToken,
         'Authorization': 'Bearer $token',
       };
 

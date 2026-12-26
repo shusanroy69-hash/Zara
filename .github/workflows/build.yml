@@ -99,6 +99,10 @@ jobs:
             '-keepattributes Signature' \
             '-keepattributes *Annotation*' \
             '-dontwarn com.builttoroam.devicecalendar.**' \
+            '-dontwarn com.google.mlkit.vision.text.chinese.**' \
+            '-dontwarn com.google.mlkit.vision.text.devanagari.**' \
+            '-dontwarn com.google.mlkit.vision.text.japanese.**' \
+            '-dontwarn com.google.mlkit.vision.text.korean.**' \
             > android/app/proguard-rules.pro
 
           python3 - <<'PY'
@@ -115,6 +119,8 @@ jobs:
                   break
               kts = name.endswith(".kts")
               m = re.search(r'signingConfig\s*=?\s*signingConfigs[.\w"()]*', c)
+              if not m:
+                  m = re.search(r'release\s*\{', c)
               if not m:
                   print("WARNING: release block not found in", name, "- ProGuard rules not linked")
                   break

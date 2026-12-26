@@ -36,6 +36,7 @@ import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
 import 'music_player.dart';
+import 'media_control.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'image_viewer.dart';
 import 'poster_compose.dart';
@@ -1336,6 +1337,24 @@ class _ChatScreenState extends State<ChatScreen> {
       final handled = await _deviceTurn(chat, text, devicePlan);
       if (handled) return;
       if (mounted) setState(() => _activity = 'Thinking...');
+    }
+
+    // "pause / next / stop": control the music (Zara's player, or the app that is playing)
+    if (refs.isEmpty) {
+      final cmd = MediaControl.commandFor(text);
+      if (cmd != null && (MusicController.instance.active || MediaControl.externalMusicLikely)) {
+        final msg = await MediaControl.run(cmd);
+        if (msg.isNotEmpty && mounted) {
+          setState(() {
+            chat.msgs.add(Msg(msg, false, isNotice: true));
+            _loading = false;
+            _activity = '';
+          });
+          _scrollDown();
+          await ChatStore.save(chat);
+          return;
+        }
+      }
     }
 
     // Gmail: when Gmail is connected and the message is about email, the Gmail assistant handles it.

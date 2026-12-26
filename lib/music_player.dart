@@ -6,6 +6,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import 'glass_ui.dart';
+import 'media_control.dart';
 
 // ======================================================================
 //  IN-APP YOUTUBE PLAYER
@@ -71,6 +72,15 @@ class MusicController extends ChangeNotifier {
       if (bad != errorText) {
         errorText = bad;
         changed = true;
+        // this song cannot play inside Zara: open exactly this song in the YouTube app (no other song)
+        if (bad.isNotEmpty && index >= 0 && index < queue.length) {
+          final id = current['id'] ?? '';
+          if (id.isNotEmpty) {
+            MediaControl.markExternal();
+            launchUrl(Uri.parse('https://www.youtube.com/watch?v=$id'), mode: LaunchMode.externalApplication);
+            note = 'Opened in YouTube (this song cannot be played inside Zara).';
+          }
+        }
       }
       final d = v.metaData.duration;
       if (d != dur) {

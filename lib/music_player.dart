@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
@@ -47,6 +48,7 @@ class MusicController extends ChangeNotifier {
   Duration pos = Duration.zero;
   Duration dur = Duration.zero;
   String liveTitle = '';
+  String errorText = '';
 
   bool get active => index >= 0 && index < queue.length;
   Map<String, String> get current => active ? queue[index] : const {};
@@ -58,6 +60,11 @@ class MusicController extends ChangeNotifier {
       var changed = false;
       if (nowPlaying != playing) {
         playing = nowPlaying;
+        changed = true;
+      }
+      final bad = v.error != YoutubeError.none ? 'This video cannot be played inside Zara.' : '';
+      if (bad != errorText) {
+        errorText = bad;
         changed = true;
       }
       final d = v.metaData.duration;
@@ -100,6 +107,7 @@ class MusicController extends ChangeNotifier {
     pos = Duration.zero;
     dur = Duration.zero;
     liveTitle = '';
+    errorText = '';
     _load();
     notifyListeners();
   }
@@ -115,6 +123,7 @@ class MusicController extends ChangeNotifier {
           showFullscreenButton: false,
           enableCaption: false,
           strictRelatedVideos: true,
+          origin: 'https://com.example.my_agent',
         ),
       );
       _yt = c;
@@ -143,6 +152,7 @@ class MusicController extends ChangeNotifier {
       pos = Duration.zero;
       dur = Duration.zero;
       liveTitle = '';
+      errorText = '';
       _load();
     } else if (auto) {
       playing = false;
@@ -160,6 +170,7 @@ class MusicController extends ChangeNotifier {
       pos = Duration.zero;
       dur = Duration.zero;
       liveTitle = '';
+      errorText = '';
       _load();
     }
     notifyListeners();
@@ -258,7 +269,7 @@ class MusicBar extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          m.playing ? 'Playing' : 'Paused',
+                          m.errorText.isNotEmpty ? m.errorText : (m.playing ? 'Playing' : 'Paused'),
                           style: TextStyle(fontSize: 11.5, color: fg.withAlpha(150)),
                         ),
                       ],
@@ -317,6 +328,15 @@ class MusicBar extends StatelessWidget {
                     iconSize: 30,
                     icon: const Icon(Icons.skip_next_rounded),
                     onPressed: m.next,
+                  ),
+                  IconButton(
+                    tooltip: 'Open in YouTube',
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    onPressed: () async {
+                      try {
+                        await launchUrl(Uri.parse('https://www.youtube.com/watch?v=$id'), mode: LaunchMode.externalApplication);
+                      } catch (_) {}
+                    },
                   ),
                   IconButton(
                     tooltip: m.showVideo ? 'Hide video' : 'Show video (for ads)',

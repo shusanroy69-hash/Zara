@@ -428,7 +428,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Msg? _bot;
   // A numbered list Zara just showed ("which Alok?"): the next message may be the answer ("1", "the second one").
-  Map<String, dynamic>? _pick;
+  Map<String, dynamic>? _numberPick;
   Msg? _speaking;
 
   String _micLocale = 'en_IN'; // English by default (the language button was removed)
@@ -1094,10 +1094,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final peek = _ctrl.text.trim();
 
     // The user is answering a numbered list ("1", "second one", "Alok wala").
-    if (_pick != null && _pending.isEmpty && peek.isNotEmpty) {
-      final opts = (_pick!['opts'] as List).whereType<Map>().toList();
+    if (_numberPick != null && _pending.isEmpty && peek.isNotEmpty) {
+      final opts = (_numberPick!['opts'] as List).whereType<Map>().toList();
       final idx = ContactMatch.resolvePick(peek, opts.map((o) => (o['name'] ?? '').toString()).toList());
-      _pick = null;
+      _numberPick = null;
       if (idx != null) {
         final hi = _hasDeva(peek);
         if (idx < 0) {
@@ -1635,7 +1635,7 @@ class _ChatScreenState extends State<ChatScreen> {
         }
 
         // Several people (or numbers) fit: show a numbered list and wait for the answer.
-        _pick = {'opts': opts};
+        _numberPick = {'opts': opts};
         await _deviceFinish(
           chat,
           _pickText(opts, hi),

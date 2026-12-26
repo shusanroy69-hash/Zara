@@ -539,12 +539,16 @@ async function runAgent(env, uid, text, history, hints, emit = () => {}) {
 }
 
 // ---------------------------------------------------------------- HTTP handlers
-function page(ok, title, text) {
+const APP_LINK = 'io.srehub.yourzara://login-callback/?connected=1';
+function page(ok, title, text, back) {
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   return new Response(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zara</title></head>` +
       `<body style="margin:0;font-family:system-ui,sans-serif;background:#0b1f7a;color:#fff;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center;padding:24px">` +
-      `<div style="max-width:380px"><div style="font-size:56px">${ok ? '✅' : '⚠️'}</div><h2>${esc(title)}</h2><p style="opacity:.85;line-height:1.5">${esc(text)}</p></div></body></html>`,
+      `<div style="max-width:380px"><div style="font-size:56px">${ok ? '✅' : '⚠️'}</div><h2>${esc(title)}</h2><p style="opacity:.85;line-height:1.5">${esc(text)}</p>` +
+      (back ? `<a href="${APP_LINK}" style="display:inline-block;margin-top:14px;padding:12px 26px;border-radius:24px;background:#fff;color:#0b1f7a;font-weight:600;text-decoration:none">Back to Zara</a>` +
+        `<script>setTimeout(function(){location.href="${APP_LINK}"},700)</script>` : '') +
+      `</div></body></html>`,
     { status: ok ? 200 : 400, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
   );
 }
@@ -619,7 +623,7 @@ export async function handleGmailCallback(request, env, url) {
     );
     tokenCache.delete(st.uid);
 
-    return page(true, 'Google connected', (prof.emailAddress || 'Your Google account') + ' is now connected (Gmail, Calendar, Tasks, Drive, YouTube). You can close this page and go back to Zara.');
+    return page(true, 'Google connected', (prof.emailAddress || 'Your Google account') + ' is now connected (Gmail, Calendar, Tasks, Drive, YouTube). Returning to Zara…', true);
   } catch (e) {
     return page(false, 'Something went wrong', e instanceof GErr ? e.message : 'Please go back to Zara and try again.');
   }

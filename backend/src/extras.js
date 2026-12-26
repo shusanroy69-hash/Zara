@@ -64,7 +64,7 @@ const apiName = (url) => {
   return 'Google';
 };
 
-async function gapi(env, uid, url, opts = {}) {
+async function gapi(env, uid, url, opts = {}, _retry = false) {
   const token = await accessToken(env, uid);
   const headers = { Authorization: 'Bearer ' + token };
   let body;
@@ -84,6 +84,8 @@ async function gapi(env, uid, url, opts = {}) {
 
   if (r.status === 401) {
     dropToken(uid);
+    // a stale cached token (e.g. from another isolate) is the usual cause: refresh once and retry
+    if (!_retry) return gapi(env, uid, url, opts, true);
     throw new GErr('reconnect', 'Google access expired. Please connect Google again.');
   }
   if (r.status === 204) return null;

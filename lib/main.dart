@@ -35,6 +35,8 @@ import 'device_service.dart';
 import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
+import 'music_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'image_viewer.dart';
 import 'poster_compose.dart';
 import 'google_logo.dart';
@@ -1997,6 +1999,18 @@ class _ChatScreenState extends State<ChatScreen> {
     live['status'] = r.pending != null ? 'waiting' : 'done';
     LiveBus.instance.ping();
 
+    // "play ..." with YouTube results: start the in-app player
+    if (features.contains('youtube') &&
+        RegExp(r'\b(play|chala|chalao|baja|bajao|bajado|sunao|suna do)\b|चला|बजा|सुना', caseSensitive: false).hasMatch(text)) {
+      final vids = <Map<String, String>>[];
+      for (final row in (live['details'] is List ? live['details'] as List : const [])) {
+        if (row is! Map) continue;
+        final id = youtubeIdFromUrl((row['url'] ?? '').toString());
+        if (id != null) vids.add({'id': id, 'title': (row['title'] ?? '').toString()});
+      }
+      if (vids.isNotEmpty) MusicController.instance.playList(vids, 0);
+    }
+
     setState(() {
       liveMsg.text = r.text.trim().isEmpty ? 'Done.' : r.text;
       liveMsg.info = 'Connectors';
@@ -3522,7 +3536,18 @@ class _ChatScreenState extends State<ChatScreen> {
     final typing = _loading && _bot == null;
     final msgs = _chat.msgs;
 
-    return Scaffold(
+    // keep the screen on while Zara works or a song plays
+    try {
+      WakelockPlus.toggle(enable: _loading || MusicController.instance.playing);
+    } catch (_) {}
+
+    return ListenableBuilder(
+      listenable: MusicController.instance,
+      builder: (context, _) => PopScope(
+      canPop: !MusicController.instance.locked,
+      child: Stack(
+      children: [
+    Scaffold(
       key: _scaffoldKey,
       backgroundColor: Colors.transparent,
       drawer: _drawer(),
@@ -3591,8 +3616,14 @@ class _ChatScreenState extends State<ChatScreen> {
                     },
                   ),
           ),
+          const MusicBar(),
           _inputBar(),
         ],
+      ),
+    ),
+    if (MusicController.instance.locked) const TouchLockOverlay(),
+      ],
+      ),
       ),
     );
   }

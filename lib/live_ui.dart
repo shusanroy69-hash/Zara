@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'device_service.dart';
 import 'glass_ui.dart';
+import 'music_player.dart';
 
 // ======================================================================
 //  LIVE TASK PREVIEW
@@ -370,6 +371,23 @@ class _LiveScreenState extends State<LiveScreen> {
                     ],
                   ),
                 ),
+                if (youtubeIdFromUrl((r['url'] ?? '').toString()) != null)
+                  IconButton(
+                    tooltip: 'Play in Zara',
+                    icon: const Icon(Icons.play_circle_fill_rounded, size: 28),
+                    onPressed: () {
+                      final vids = <Map<String, String>>[];
+                      var start = 0;
+                      for (final x in rows) {
+                        final id = youtubeIdFromUrl((x['url'] ?? '').toString());
+                        if (id == null) continue;
+                        if (identical(x, r)) start = vids.length;
+                        vids.add({'id': id, 'title': (x['title'] ?? '').toString()});
+                      }
+                      MusicController.instance.playList(vids, start);
+                      Navigator.of(context).maybePop();
+                    },
+                  ),
                 if ((r['url'] ?? '').toString().startsWith('http'))
                   IconButton(
                     tooltip: 'Open',

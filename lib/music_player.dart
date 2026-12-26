@@ -1,0 +1,423 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
+
+import 'glass_ui.dart';
+
+// ======================================================================
+//  IN-APP YOUTUBE PLAYER
+//  A compact player card in the chat (thumbnail, live timeline, play/pause, previous/next),
+//  keeps the screen on while something plays, and a touch lock (tap the lock icon 3 times to
+//  unlock). It uses YouTube's official embedded player, which stops when the app is in the
+//  background or the screen is off. Ads cannot be skipped from outside the player, so the
+//  "show video" button reveals the player where the ad's own Skip button can be tapped.
+// ======================================================================
+
+String? youtubeIdFromUrl(String url) {
+  final u = Uri.tryParse(url);
+  if (u == null) return null;
+  final host = u.host.toLowerCase();
+  if (host.contains('youtu.be')) {
+    return u.pathSegments.isNotEmpty ? u.pathSegments.first : null;
+  }
+  if (host.contains('youtube.com')) {
+    final v = u.queryParameters['v'];
+    if (v != null && v.length >= 6) return v;
+    if (u.pathSegments.length >= 2 && (u.pathSegments.first == 'shorts' || u.pathSegments.first == 'embed')) {
+      return u.pathSegments[1];
+    }
+  }
+  return null;
+}
+
+class MusicController extends ChangeNotifier {
+  static final MusicController instance = MusicController._();
+  MusicController._();
+
+  YoutubePlayerController? _yt;
+  YoutubePlayerController? get yt => _yt;
+
+  List<Map<String, String>> queue = [];
+  int index = -1;
+  bool playing = false;
+  bool showVideo = false;
+  bool locked = false;
+  Duration pos = Duration.zero;
+  Duration dur = Duration.zero;
+  String liveTitle = '';
+
+  bool get active => index >= 0 && index < queue.length;
+  Map<String, String> get current => active ? queue[index] : const {};
+
+  void _setup(YoutubePlayerController c) {
+    c.listen((v) {
+      final st = v.playerState;
+      final nowPlaying = st == PlayerState.playing || st == PlayerState.buffering;
+      var changed = false;
+      if (nowPlaying != playing) {
+        playing = nowPlaying;
+        changed = true;
+      }
+      final d = v.metaData.duration;
+      if (d != dur) {
+        dur = d;
+        changed = true;
+      }
+      final t = v.metaData.title;
+      if (t.isNotEmpty && t != liveTitle) {
+        liveTitle = t;
+        changed = true;
+      }
+      if (st == PlayerState.ended) {
+        next(auto: true);
+        return;
+      }
+      if (changed) {
+        _awake();
+        notifyListeners();
+      }
+    });
+    c.videoStateStream.listen((s) {
+      pos = s.position;
+      notifyListeners();
+    });
+  }
+
+  void _awake() {
+    try {
+      WakelockPlus.toggle(enable: playing);
+    } catch (_) {}
+  }
+
+  // items: [{id, title}]
+  void playList(List<Map<String, String>> items, int start) {
+    final list = items.where((e) => (e['id'] ?? '').isNotEmpty).toList();
+    if (list.isEmpty) return;
+    queue = list;
+    index = start.clamp(0, list.length - 1);
+    pos = Duration.zero;
+    dur = Duration.zero;
+    liveTitle = '';
+    _load();
+    notifyListeners();
+  }
+
+  void _load() {
+    final id = queue[index]['id']!;
+    if (_yt == null) {
+      final c = YoutubePlayerController.fromVideoId(
+        videoId: id,
+        autoPlay: true,
+        params: const YoutubePlayerParams(
+          showControls: false,
+          showFullscreenButton: false,
+          enableCaption: false,
+          strictRelatedVideos: true,
+        ),
+      );
+      _yt = c;
+      _setup(c);
+    } else {
+      _yt!.loadVideoById(videoId: id);
+    }
+    playing = true;
+    _awake();
+  }
+
+  void toggle() {
+    final c = _yt;
+    if (c == null || !active) return;
+    if (playing) {
+      c.pauseVideo();
+    } else {
+      c.playVideo();
+    }
+  }
+
+  void next({bool auto = false}) {
+    if (!active) return;
+    if (index + 1 < queue.length) {
+      index++;
+      pos = Duration.zero;
+      dur = Duration.zero;
+      liveTitle = '';
+      _load();
+    } else if (auto) {
+      playing = false;
+      _awake();
+    }
+    notifyListeners();
+  }
+
+  void previous() {
+    if (!active) return;
+    if (pos.inSeconds > 4 || index == 0) {
+      _yt?.seekTo(seconds: 0, allowSeekAhead: true);
+    } else {
+      index--;
+      pos = Duration.zero;
+      dur = Duration.zero;
+      liveTitle = '';
+      _load();
+    }
+    notifyListeners();
+  }
+
+  void seek(double seconds) {
+    _yt?.seekTo(seconds: seconds, allowSeekAhead: true);
+    pos = Duration(seconds: seconds.round());
+    notifyListeners();
+  }
+
+  void stop() {
+    try {
+      _yt?.pauseVideo();
+    } catch (_) {}
+    index = -1;
+    playing = false;
+    locked = false;
+    showVideo = false;
+    _awake();
+    notifyListeners();
+  }
+
+  void toggleVideo() {
+    showVideo = !showVideo;
+    notifyListeners();
+  }
+
+  void setLocked(bool v) {
+    locked = v;
+    notifyListeners();
+  }
+}
+
+String _fmt(Duration d) {
+  final m = d.inMinutes;
+  final s = d.inSeconds % 60;
+  return '$m:${s.toString().padLeft(2, '0')}';
+}
+
+// The card shown between the chat list and the message box.
+class MusicBar extends StatelessWidget {
+  const MusicBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final m = MusicController.instance;
+    return ListenableBuilder(
+      listenable: m,
+      builder: (context, _) {
+        if (!m.active || m.yt == null) return const SizedBox.shrink();
+        final d = isDark(context);
+        final fg = fgOf(context);
+        final id = m.current['id'] ?? '';
+        final title = m.liveTitle.isNotEmpty ? m.liveTitle : (m.current['title'] ?? '');
+        final total = m.dur.inSeconds > 0 ? m.dur.inSeconds.toDouble() : 1.0;
+        final at = m.pos.inSeconds.toDouble().clamp(0.0, total).toDouble();
+        return Container(
+          margin: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          padding: const EdgeInsets.fromLTRB(10, 10, 6, 6),
+          decoration: BoxDecoration(
+            color: Zt.surface(d),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: Zt.line(d)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 64,
+                      height: 48,
+                      child: Image.network(
+                        'https://i.ytimg.com/vi/$id/hqdefault.jpg',
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          color: Zt.raised(d),
+                          child: Icon(Icons.music_note_rounded, color: fg.withAlpha(160)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          m.playing ? 'Playing' : 'Paused',
+                          style: TextStyle(fontSize: 11.5, color: fg.withAlpha(150)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Lock touch',
+                    icon: const Icon(Icons.lock_outline_rounded, size: 22),
+                    onPressed: () => m.setLocked(true),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(Icons.close_rounded, size: 22),
+                    onPressed: m.stop,
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Text(_fmt(m.pos), style: TextStyle(fontSize: 11, color: fg.withAlpha(150))),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                      ),
+                      child: Slider(
+                        value: at,
+                        min: 0,
+                        max: total,
+                        onChanged: m.dur.inSeconds > 0 ? (v) => m.seek(v) : null,
+                      ),
+                    ),
+                  ),
+                  Text(_fmt(m.dur), style: TextStyle(fontSize: 11, color: fg.withAlpha(150))),
+                ],
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    tooltip: 'Previous',
+                    iconSize: 30,
+                    icon: const Icon(Icons.skip_previous_rounded),
+                    onPressed: m.previous,
+                  ),
+                  IconButton(
+                    tooltip: m.playing ? 'Pause' : 'Play',
+                    iconSize: 40,
+                    icon: Icon(m.playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded),
+                    onPressed: m.toggle,
+                  ),
+                  IconButton(
+                    tooltip: 'Next',
+                    iconSize: 30,
+                    icon: const Icon(Icons.skip_next_rounded),
+                    onPressed: m.next,
+                  ),
+                  IconButton(
+                    tooltip: m.showVideo ? 'Hide video' : 'Show video (for ads)',
+                    icon: Icon(m.showVideo ? Icons.videocam_off_outlined : Icons.videocam_outlined),
+                    onPressed: m.toggleVideo,
+                  ),
+                ],
+              ),
+              // The real player must stay alive to play. Hidden it is only a few pixels tall.
+              ClipRect(
+                child: SizedBox(
+                  height: m.showVideo ? 190 : 2,
+                  child: YoutubePlayer(controller: m.yt!, aspectRatio: 16 / 9),
+                ),
+              ),
+              if (m.showVideo)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, right: 6),
+                  child: Text(
+                    'If an ad is playing, tap its own Skip button when it appears.',
+                    style: TextStyle(fontSize: 11, color: fg.withAlpha(150)),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+// Full-screen touch lock. Touches are swallowed; tap the lock icon 3 times to unlock.
+class TouchLockOverlay extends StatefulWidget {
+  const TouchLockOverlay({super.key});
+
+  @override
+  State<TouchLockOverlay> createState() => _TouchLockOverlayState();
+}
+
+class _TouchLockOverlayState extends State<TouchLockOverlay> {
+  int _taps = 0;
+  Timer? _reset;
+
+  @override
+  void dispose() {
+    _reset?.cancel();
+    super.dispose();
+  }
+
+  void _tap() {
+    _taps++;
+    _reset?.cancel();
+    _reset = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => _taps = 0);
+    });
+    if (_taps >= 3) {
+      _taps = 0;
+      MusicController.instance.setLocked(false);
+      return;
+    }
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        onPanUpdate: (_) {},
+        child: Container(
+          color: Colors.black.withAlpha(170),
+          child: SafeArea(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GestureDetector(
+                      onTap: _tap,
+                      child: Container(
+                        width: 64,
+                        height: 64,
+                        decoration: const BoxDecoration(color: Colors.white24, shape: BoxShape.circle),
+                        child: const Icon(Icons.lock_rounded, color: Colors.white, size: 30),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      _taps == 0 ? 'Touch locked. Tap the lock 3 times to unlock.' : 'Tap ${3 - _taps} more time(s)',
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -286,19 +286,75 @@ jobs:
           print("Media control added to", path)
           PY
 
+      - name: Sign with the fixed Zara key (so new versions install over the old app)
+        env:
+          ZARA_KEYSTORE_B64: ${{ secrets.ZARA_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$ZARA_KEYSTORE_B64" ]; then
+            echo "No ZARA_KEYSTORE_B64 secret - using the temporary key (this build cannot update an installed Zara)."
+            exit 0
+          fi
+          echo "$ZARA_KEYSTORE_B64" | base64 -d > android/app/zara.jks
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for name in ("android/app/build.gradle.kts", "android/app/build.gradle"):
+              f = Path(name)
+              if not f.exists():
+                  continue
+              c = f.read_text()
+              kts = name.endswith(".kts")
+              if kts:
+                  block = (
+                      "    signingConfigs {\n"
+                      "        create(\"zara\") {\n"
+                      "            storeFile = file(\"zara.jks\")\n"
+                      "            storePassword = System.getenv(\"ZARA_STORE_PASS\")\n"
+                      "            keyAlias = System.getenv(\"ZARA_KEY_ALIAS\")\n"
+                      "            keyPassword = System.getenv(\"ZARA_STORE_PASS\")\n"
+                      "        }\n"
+                      "    }\n\n"
+                  )
+                  c2 = c.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("zara")')
+              else:
+                  block = (
+                      "    signingConfigs {\n"
+                      "        zara {\n"
+                      "            storeFile file('zara.jks')\n"
+                      "            storePassword System.getenv('ZARA_STORE_PASS')\n"
+                      "            keyAlias System.getenv('ZARA_KEY_ALIAS')\n"
+                      "            keyPassword System.getenv('ZARA_STORE_PASS')\n"
+                      "        }\n"
+                      "    }\n\n"
+                  )
+                  c2 = c.replace("signingConfigs.debug", "signingConfigs.zara")
+              if c2 == c:
+                  print("WARNING: debug signing line not found in", name)
+                  break
+              i = c2.index("buildTypes")
+              i = c2.rfind("\n", 0, i) + 1
+              c2 = c2[:i] + block + c2[i:]
+              f.write_text(c2)
+              print("Release signing switched to the Zara key in", name)
+              break
+          PY
+
       - name: Get Dependencies
         run: flutter pub get
 
       - name: Build Release APK
-        run: flutter build apk --release
+        env:
+          ZARA_STORE_PASS: ${{ secrets.ZARA_STORE_PASS }}
+          ZARA_KEY_ALIAS: ${{ secrets.ZARA_KEY_ALIAS }}
+        run: flutter build apk --release --build-number=${{ github.run_number }} --dart-define=BUILD_NUMBER=${{ github.run_number }}
 
-      - name: Publish APK to GitHub Releases (draft, visible only to you)
+      - name: Publish APK to GitHub Releases (the app checks this for updates)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp build/app/outputs/flutter-apk/app-release.apk zara-release.apk
           gh release create "build-${{ github.run_number }}" zara-release.apk \
-            --draft \
+            --latest \
             --target "${{ github.sha }}" \
             --title "Zara APK build ${{ github.run_number }}" \
             --notes "APK built from commit ${{ github.sha }}"

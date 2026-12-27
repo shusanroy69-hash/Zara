@@ -4280,6 +4280,25 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     ],
                   ),
                 ),
+                const SizedBox(height: 14),
+                Glass(
+                  radius: 24,
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          kBuildNumber == 0 ? 'Zara (local build)' : 'Zara build $kBuildNumber',
+                          style: TextStyle(fontWeight: FontWeight.w700, color: fg),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => UpdateCheck.manual(context),
+                        child: const Text('Check for update'),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),

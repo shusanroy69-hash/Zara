@@ -15,7 +15,37 @@ import 'package:url_launcher/url_launcher.dart';
 const int kBuildNumber = int.fromEnvironment('BUILD_NUMBER', defaultValue: 0);
 
 class UpdateCheck {
-  static const _api = 'https://api.github.com/repos/shusanroy69-hash/My-Agent-/releases/latest';
+  // Used by the "Check for update" button in Skills. Always tells the user what happened.
+  static Future<void> manual(BuildContext context) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    void say(String t) => messenger?.showSnackBar(SnackBar(content: Text(t)));
+    try {
+      final r = await http
+          .get(Uri.parse(_api), headers: {'accept': 'application/vnd.github+json'})
+          .timeout(const Duration(seconds: 12));
+      if (r.statusCode != 200) {
+        say('Could not check (GitHub answered ${r.statusCode}).');
+        return;
+      }
+      final j = jsonDecode(r.body);
+      final tag = (j is Map ? (j['tag_name'] ?? '') : '').toString();
+      final latest = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      if (kBuildNumber == 0) {
+        say('This build has no version number, so it cannot compare. Newest on GitHub: $latest.');
+        return;
+      }
+      if (latest <= kBuildNumber) {
+        say('You have the newest version (build $kBuildNumber).');
+        return;
+      }
+      _done = false;
+      if (context.mounted) await run(context);
+    } catch (_) {
+      say('Could not check. Please check your internet connection.');
+    }
+  }
+
+  static const _api = 'https://api.github.com/repos/shusanroy69-hash/Zara/releases/latest';
   static bool _done = false;
 
   static Future<void> run(BuildContext context) async {

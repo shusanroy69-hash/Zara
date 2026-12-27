@@ -9,6 +9,12 @@ on:
 permissions:
   contents: write
 
+# only the newest commit is built; older running builds are cancelled,
+# so an old build can never become the "Latest" release after a newer one
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest

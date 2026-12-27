@@ -30,6 +30,7 @@ dependencies:
   google_mlkit_text_recognition: ">=0.15.0 <1.0.0"
   youtube_player_iframe: ">=6.0.2 <7.0.0"
   wakelock_plus: ">=1.2.0 <2.0.0"
+  audioplayers: ">=6.1.0 <7.0.0"
 
 flutter:
   uses-material-design: true

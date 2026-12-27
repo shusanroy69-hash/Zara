@@ -36,6 +36,7 @@ import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
 import 'music_player.dart';
+import 'tts_service.dart';
 import 'home_shell.dart';
 import 'update_check.dart';
 import 'media_control.dart';
@@ -493,6 +494,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _scroll.dispose();
     _speech.stop();
     _tts.stop();
+    NaturalTts.instance.stop();
     super.dispose();
   }
 
@@ -653,9 +655,18 @@ class _ChatScreenState extends State<ChatScreen> {
     return 'en-IN';
   }
 
-  String _speakable(String t) => t.replaceAll(RegExp(r'[*#`]'), '');
+  String _speakable(String t) => t
+      .replaceAll(RegExp(r'```[\s\S]*?```'), ' ')
+      .replaceAllMapped(RegExp(r'\[([^\]]+)\]\(https?://[^)]+\)'), (m) => m.group(1) ?? '')
+      .replaceAll(RegExp(r'https?://\S+'), ' link ')
+      .replaceAll(RegExp(r'^\s*\|?[\s:|-]+\|[\s:|-]*$', multiLine: true), '')
+      .replaceAll('|', ', ')
+      .replaceAll(RegExp(r'^\s*#{1,6}\s*', multiLine: true), '')
+      .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+      .replaceAll(RegExp(r'[*_`>]'), '');
 
   Future<void> _stopSpeaking() async {
+    await NaturalTts.instance.stop();
     await _tts.stop();
 
     if (mounted && _speaking != null) {
@@ -675,8 +686,21 @@ class _ChatScreenState extends State<ChatScreen> {
 
     setState(() => _speaking = m);
 
-    await _tts.setLanguage(_ttsLang(m.text));
-    await _tts.speak(_speakable(m.text));
+    final lang = _ttsLang(m.text);
+
+    await NaturalTts.instance.speak(
+      _speakable(m.text),
+      lang,
+      // when no natural voice works, the phone's own voice reads the rest
+      fallback: (rest) async {
+        if (!mounted || !identical(_speaking, m)) return;
+        await _tts.setLanguage(lang);
+        await _tts.speak(rest);
+      },
+      done: () {
+        if (mounted && identical(_speaking, m)) setState(() => _speaking = null);
+      },
+    );
   }
 
   Future<void> _togglePin(Msg m) async {
@@ -3235,8 +3259,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
     return SafeArea(
       top: false,
+      bottom: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 4, narrow ? 8 : 10, 8),
+        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 4, narrow ? 8 : 10, 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

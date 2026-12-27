@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'md_view.dart';
+
 enum BlockKind { text, code, prompt }
 
 class MsgBlock {
@@ -89,14 +91,7 @@ class MessageBody extends StatelessWidget {
         for (int i = 0; i < blocks.length; i++) ...[
           if (i > 0) const SizedBox(height: 12),
           if (blocks[i].kind == BlockKind.text)
-            SelectableText(
-              blocks[i].content,
-              style: TextStyle(
-                color: fg,
-                fontSize: 15,
-                height: 1.5,
-              ),
-            )
+            MdView(text: blocks[i].content, fg: fg)
           else if (blocks[i].kind == BlockKind.code)
             CodeBlockView(
               content: blocks[i].content,

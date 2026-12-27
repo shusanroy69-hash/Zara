@@ -47,7 +47,7 @@ class _HomeShellState extends State<HomeShell> {
               Icon(icon, size: 22, color: on ? fg : fg.withAlpha(150)),
               const SizedBox(height: 1),
               Text(label,
-                  style: TextStyle(fontSize: 10.5, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? fg : fg.withAlpha(150))),
+                  style: TextStyle(fontSize: 10.5, decoration: TextDecoration.none, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? fg : fg.withAlpha(150))),
             ],
           ),
         ),
@@ -58,7 +58,9 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final keyboard = MediaQuery.of(context).viewInsets.bottom > 0;
-    return Column(
+    return Material(
+      type: MaterialType.transparency,
+      child: Column(
       children: [
         Expanded(
           child: IndexedStack(
@@ -74,7 +76,7 @@ class _HomeShellState extends State<HomeShell> {
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(28, 2, 28, 8),
+              padding: const EdgeInsets.fromLTRB(28, 0, 28, 6),
               child: Glass(
                 radius: 30,
                 padding: const EdgeInsets.all(5),
@@ -89,6 +91,6 @@ class _HomeShellState extends State<HomeShell> {
             ),
           ),
       ],
-    );
+    ));
   }
 }

@@ -36,6 +36,8 @@ import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
 import 'music_player.dart';
+import 'home_shell.dart';
+import 'update_check.dart';
 import 'media_control.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'image_viewer.dart';
@@ -156,7 +158,7 @@ class AuthGate extends StatelessWidget {
           return const ProfileScreen(setup: true);
         }
 
-        return const ChatScreen();
+        return const HomeShell();
       },
     );
   }
@@ -448,6 +450,9 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) UpdateCheck.run(context);
+    });
 
     if (!backendUrl.startsWith('PASTE')) {
       _http.get(Uri.parse(backendUrl)).timeout(
@@ -3009,11 +3014,6 @@ class _ChatScreenState extends State<ChatScreen> {
                   MaterialPageRoute(builder: (_) => const AccountScreen()),
                 ),
               ),
-              GlassIconButton(
-                icon: Icons.settings_outlined,
-                tip: 'Settings',
-                onTap: _openSettings,
-              ),
               const SizedBox(width: 6),
               ThemePill(dark: dark, onTap: _toggleTheme),
             ],
@@ -3657,7 +3657,9 @@ class _ChatScreenState extends State<ChatScreen> {
 // ======================================================
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  // embedded = shown as the "Skills" tab (no back button)
+  final bool embedded;
+  const SettingsScreen({super.key, this.embedded = false});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -4133,14 +4135,17 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 ),
                 child: Row(
                   children: [
-                    GlassIconButton(
-                      icon: Icons.arrow_back_rounded,
-                      tip: 'Back',
-                      onTap: () => Navigator.pop(context),
-                    ),
-                    const SizedBox(width: 10),
+                    if (!widget.embedded) ...[
+                      GlassIconButton(
+                        icon: Icons.arrow_back_rounded,
+                        tip: 'Back',
+                        onTap: () => Navigator.pop(context),
+                      ),
+                      const SizedBox(width: 10),
+                    ] else
+                      const SizedBox(width: 8),
                     Text(
-                      'Settings',
+                      'Skills',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w800,

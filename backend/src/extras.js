@@ -64,7 +64,7 @@ const apiName = (url) => {
   return 'Google';
 };
 
-async function gapi(env, uid, url, opts = {}, _retry = false) {
+export async function gapi(env, uid, url, opts = {}, _retry = false) {
   const token = await accessToken(env, uid);
   const headers = { Authorization: 'Bearer ' + token };
   let body;
@@ -946,4 +946,17 @@ export async function handleExtras(request, env, user, url) {
   }
 
   return jsonResp({ error: 'Not found.' }, 404);
+}
+
+// Send a plain text message to the user's linked Telegram chat (false when not linked).
+export async function tgNotify(env, uid, text) {
+  try {
+    if (!tgOn(env)) return false;
+    const link = await tgLink(env, uid);
+    if (!link) return false;
+    await tg(env, 'sendMessage', { chat_id: link.chat_id, text: String(text).slice(0, 3900) });
+    return true;
+  } catch (_) {
+    return false;
+  }
 }

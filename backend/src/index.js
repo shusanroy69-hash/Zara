@@ -3,6 +3,7 @@ import { handleImage, handleFilePlan, handleRoute } from './generate.js';
 import { handleGmail, handleGmailCallback } from './gmail.js';
 import { handleDevice } from './device.js';
 import { handleExtras } from './extras.js';
+import { handleReports, runDaily } from './reports.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -881,6 +882,11 @@ function sourcesHeader(sr) {
 }
 
 export default {
+  // runs every morning (see wrangler.toml): builds each user's daily report and sends it to Telegram
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runDaily(env));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 
@@ -926,6 +932,13 @@ export default {
       const user = await authUser(request, env);
       if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
       return handleGmail(request, env, user, url);
+    }
+
+    // ---------- Daily report ----------
+    if (url.pathname.startsWith('/reports/')) {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
+      return handleReports(request, env, user, url);
     }
 
     // ---------- Calendar / Tasks / Drive / YouTube / Telegram (signed-in users only) ----------

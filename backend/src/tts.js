@@ -27,30 +27,41 @@ async function withTimeout(ms, fn) {
   }
 }
 
-// Female voices only (Zara is female). Picks follow Sarvam's per-language recommendations.
-const SARVAM_VOICE = { 'en-IN': 'ishita', 'hi-IN': 'priya', 'bn-IN': 'roopa' };
+// Female, light and cheerful voices only (Zara is female).
+// priya = "cheerful and engaging" (Sarvam's most reliable pronunciation tier).
+const SARVAM_VOICE = { 'en-IN': 'priya', 'hi-IN': 'priya', 'bn-IN': 'suhani' };
 
 async function sarvam(text, lang, env) {
   if (!env.SARVAM_API_KEY) throw new Error('no key');
-  return withTimeout(20000, async (signal) => {
-    const r = await fetch('https://api.sarvam.ai/text-to-speech', {
-      method: 'POST',
-      signal,
-      headers: { 'api-subscription-key': env.SARVAM_API_KEY, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        text,
-        target_language_code: lang,
-        speaker: SARVAM_VOICE[lang] || 'priya',
-        model: 'bulbul:v3',
-        output_audio_codec: 'mp3',
-      }),
+  const speaker = SARVAM_VOICE[lang] || 'priya';
+
+  const call = (extra) =>
+    withTimeout(20000, async (signal) => {
+      const r = await fetch('https://api.sarvam.ai/text-to-speech', {
+        method: 'POST',
+        signal,
+        headers: { 'api-subscription-key': env.SARVAM_API_KEY, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          target_language_code: lang,
+          speaker,
+          model: 'bulbul:v3',
+          output_audio_codec: 'mp3',
+          ...extra,
+        }),
+      });
+      return r;
     });
-    if (!r.ok) throw new Error('sarvam ' + r.status);
-    const j = await r.json();
-    const a = j && j.audios && j.audios[0];
-    if (!a) throw new Error('sarvam empty');
-    return { bytes: b64ToBytes(a), type: 'audio/mpeg' };
-  });
+
+  // a little faster and livelier than the default; if the API refuses these settings, retry plain
+  let r = await call({ pace: 1.12, temperature: 0.85 });
+  if (r.status === 400 || r.status === 422) r = await call({ pace: 1.1 });
+  if (r.status === 400 || r.status === 422) r = await call({});
+  if (!r.ok) throw new Error('sarvam ' + r.status);
+  const j = await r.json();
+  const a = j && j.audios && j.audios[0];
+  if (!a) throw new Error('sarvam empty');
+  return { bytes: b64ToBytes(a), type: 'audio/mpeg' };
 }
 
 const MURF_VOICE = {
@@ -78,17 +89,25 @@ async function murf(text, lang, env) {
   });
 }
 
+// Jessica: a premade "playful, bright, warm" female voice (works on the free plan through the API).
+const EL_VOICE = 'cgSgspJ2msm6clMCkdW9';
+
 async function eleven(text, lang, env) {
   if (!env.ELEVENLABS_API_KEY) throw new Error('no key');
-  const model = lang === 'bn-IN' ? 'eleven_v3' : 'eleven_multilingual_v2';
+  const v3 = lang === 'bn-IN';
+  const body = { text, model_id: v3 ? 'eleven_v3' : 'eleven_multilingual_v2' };
+  if (!v3) {
+    // lower stability = more tone changes (excited / playful), speed a bit quicker
+    body.voice_settings = { stability: 0.38, similarity_boost: 0.8, style: 0.5, use_speaker_boost: true, speed: 1.08 };
+  }
   return withTimeout(25000, async (signal) => {
     const r = await fetch(
-      'https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM?output_format=mp3_44100_128',
+      `https://api.elevenlabs.io/v1/text-to-speech/${EL_VOICE}?output_format=mp3_44100_128`,
       {
         method: 'POST',
         signal,
         headers: { 'xi-api-key': env.ELEVENLABS_API_KEY, 'content-type': 'application/json' },
-        body: JSON.stringify({ text, model_id: model }),
+        body: JSON.stringify(body),
       },
     );
     if (!r.ok) throw new Error('elevenlabs ' + r.status);
@@ -109,9 +128,9 @@ export async function handleTts(request, env) {
 
   const lang = ['en-IN', 'hi-IN', 'bn-IN'].includes(data.lang) ? data.lang : 'en-IN';
 
-  const order = lang === 'en-IN'
-    ? [['sarvam', sarvam], ['murf', murf], ['elevenlabs', eleven]]
-    : [['sarvam', sarvam], ['elevenlabs', eleven], ['murf', murf]];
+  // ElevenLabs sounds the most lively; when its free monthly limit is used up (or it fails),
+  // Sarvam takes over automatically, then Murf.
+  const order = [['elevenlabs', eleven], ['sarvam', sarvam], ['murf', murf]];
 
   const errs = [];
 

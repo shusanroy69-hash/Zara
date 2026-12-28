@@ -207,6 +207,7 @@ Write the final answer for the user:
 - For "added"/"opened" results simply confirm what happened.
 - For phone calendar results (pcal_list) list one line per event with the time; if RESULT is empty say the day is free.
 - For gallery_search RESULT: say how many matching photos were found among how many were scanned (scanned_total). If RESULT.note says people cannot be recognised, explain kindly that Zara cannot identify who is in a photo, and offer to search by what is in the picture or by text in it instead. If RESULT.partial is true, mention that only the latest photos were scanned so far.
+- For notifications RESULT: summarize by app in short bullet lines, most important first (calls, deliveries, reminders, people messaging), and mention promos/spam in one line. hidden_sensitive is only a COUNT of private OTP / bank messages that were kept hidden: say the count once, never guess or invent their content.
 - Plain text, no markdown tables.`;
 
   try {

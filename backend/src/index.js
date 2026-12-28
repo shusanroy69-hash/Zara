@@ -1,4 +1,5 @@
 import { handleTts } from './tts.js';
+import { handleStt } from './stt.js';
 import { authUser, handleProcess, buildAttachContents, ATTACH_SYSTEM } from './attachments.js';
 import { handleImage, handleFilePlan, handleRoute } from './generate.js';
 import { handleGmail, handleGmailCallback } from './gmail.js';
@@ -1017,9 +1018,14 @@ export default {
         images: !!env.AI || !!env.AI_HORDE_API_KEY,
         gmail: !!(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET),
         telegram: !!env.TELEGRAM_BOT_TOKEN,
+        stt: !!(env.GROQ_API_KEY || env.AI),
         tts: !!(env.SARVAM_API_KEY || env.MURF_API_KEY || env.ELEVENLABS_API_KEY),
         files: !!(env.GROQ_API_KEY || env.GEMINI_API_KEY || env.OPENROUTER_API_KEY || env.AI),
       });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/stt') {
+      return handleStt(request, env, url);
     }
 
     if (request.method === 'POST' && url.pathname === '/tts') {

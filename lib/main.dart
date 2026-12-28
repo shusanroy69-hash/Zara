@@ -37,6 +37,8 @@ import 'gmail_service.dart';
 import 'live_ui.dart';
 import 'music_player.dart';
 import 'tts_service.dart';
+import 'voice_input.dart';
+import 'notif_service.dart';
 import 'home_shell.dart';
 import 'update_check.dart';
 import 'media_control.dart';
@@ -414,6 +416,13 @@ class _ChatScreenState extends State<ChatScreen> {
   final _ctrl = TextEditingController();
   final _scroll = ScrollController();
   final _speech = SpeechToText();
+  final _voice = VoiceInput();
+  String _micBase = '';
+  String _micHint = '';
+  Timer? _liveTimer;
+  bool _liveBusy = false;
+  int _liveFails = 0;
+  Future<void>? _stopping;
   final _tts = FlutterTts();
 
   // One connection that stays open and is reused for every message (faster than a new one each time)
@@ -494,6 +503,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _upClient.close();
     _ctrl.dispose();
     _scroll.dispose();
+    _liveTimer?.cancel();
+    _voice.dispose();
     _speech.stop();
     _tts.stop();
     NaturalTts.instance.stop();
@@ -770,12 +781,33 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  String _joinText(String base, String add) {
+    final a = add.trim();
+    if (a.isEmpty) return base;
+    if (base.trim().isEmpty) return a;
+    return base.endsWith(' ') || base.endsWith('\n') ? '$base$a' : '$base $a';
+  }
+
+  String get _sttLang {
+    if (_micLocale.startsWith('hi')) return 'hi';
+    if (_micLocale.startsWith('bn')) return 'bn';
+    return 'auto';
+  }
+
+  void _setText(String t) {
+    _ctrl.text = t;
+    _ctrl.selection = TextSelection.fromPosition(TextPosition(offset: t.length));
+  }
+
+  // Tap once: Zara records until you tap again (a pause never stops it, and the box is never cleared).
+  // While you speak she writes a live draft if the internet is fast; at the end she converts the whole
+  // recording into the most accurate text.
   Future<void> _toggleMic() async {
     if (_listening) {
-      setState(() => _listening = false);
-      await _speech.stop();
+      await _stopMic();
       return;
     }
+    if (_micWaiting) return;
 
     if (_loading || _preparing) {
       _note('Wait until Zara finishes responding.');
@@ -784,46 +816,89 @@ class _ChatScreenState extends State<ChatScreen> {
 
     await _stopSpeaking();
 
-    if (!_speechReady) {
-      await _initSpeech();
-    }
+    _micIgnore = false;
+    _micBase = _ctrl.text;
+    _voice.onMax = () {
+      if (_listening) _stopMic();
+    };
 
-    if (!_speechReady) {
-      if (mounted) {
-        _note(
-          'Microphone is not available. Please allow microphone permission.',
-        );
-      }
+    final ok = await _voice.start();
+    if (!ok) {
+      if (mounted) _note('Microphone is not available. Please allow microphone permission.');
+      return;
+    }
+    if (!mounted) {
+      await _voice.stop();
       return;
     }
 
-    _ctrl.clear();
+    setState(() => _listening = true);
+    _liveFails = 0;
+    _liveBusy = false;
+    _liveTimer?.cancel();
+    _liveTimer = Timer.periodic(const Duration(seconds: 4), (_) => _liveTick());
 
-    if (!mounted) return;
+    // names in your contacts help to spell them the way you have them
+    DeviceService.nameHints().then((h) {
+      var all = h;
+      if (_nick.isNotEmpty) all = all.isEmpty ? _nick : '$_nick, $all';
+      _micHint = all;
+    });
+  }
 
-    _micIgnore = false;
+  Future<void> _liveTick() async {
+    if (!_listening || _liveBusy || _liveFails >= 2) return;
+    final sec = _voice.seconds;
+    if (sec < 3 || sec > 45) return;
+    _liveBusy = true;
+    final base = _micBase;
+    final t = await Stt.transcribe(_voice.snapshot(), live: true, lang: _sttLang, hint: _micHint);
+    _liveBusy = false;
+    if (!mounted || !_listening || _micIgnore) return;
+    if (t == null) {
+      _liveFails++; // slow internet: stop live drafts, the final text is made when you stop
+      return;
+    }
+    _liveFails = 0;
+    if (t.isNotEmpty) setState(() => _setText(_joinText(base, t)));
+  }
+
+  Future<void> _stopMic() {
+    return _stopping ??= _doStopMic().whenComplete(() => _stopping = null);
+  }
+
+  Future<void> _doStopMic() async {
+    _liveTimer?.cancel();
+    if (!_listening) return;
     setState(() {
-      _listening = true;
+      _listening = false;
       _micWaiting = true;
     });
 
-    await _speech.listen(
-      localeId: _micLocale,
-      listenFor: const Duration(seconds: 60),
-      pauseFor: const Duration(seconds: 4),
-      onResult: (r) {
-        // After a message was sent, late results of that recording must not come back into the box.
-        if (!mounted || _micIgnore) return;
+    final wav = await _voice.stop();
+    String? text;
+    if (wav != null) {
+      text = await Stt.transcribe(wav, lang: _sttLang, hint: _micHint);
+    }
+    if (!mounted) return;
 
-        setState(() {
-          if (r.finalResult) _micWaiting = false;
-          _ctrl.text = r.recognizedWords;
-          _ctrl.selection = TextSelection.fromPosition(
-            TextPosition(offset: _ctrl.text.length),
-          );
-        });
-      },
-    );
+    if (_micIgnore) {
+      setState(() => _micWaiting = false);
+      return;
+    }
+
+    setState(() {
+      _micWaiting = false;
+      if (text != null && text.isNotEmpty) _setText(_joinText(_micBase, text));
+    });
+
+    if (wav == null) {
+      _note('I did not hear anything. Please try again.');
+    } else if (text == null && _ctrl.text.trim() == _micBase.trim()) {
+      _note('Could not convert your voice. Please check the internet and try again.');
+    } else if (text != null && text.isEmpty && _ctrl.text.trim() == _micBase.trim()) {
+      _note('I could not make out any words. Please try again.');
+    }
   }
 
   void _pickLanguage() {
@@ -1113,13 +1188,11 @@ class _ChatScreenState extends State<ChatScreen> {
     // so a half-finished sentence is never sent.
     if (_listening || _micWaiting) {
       _sendWaiting = true;
-      if (_listening) {
-        setState(() => _listening = false);
-        await _speech.stop();
-      }
       _note('Converting your voice to text...');
-      for (var i = 0; i < 60 && mounted && _micWaiting; i++) {
-        await Future.delayed(const Duration(milliseconds: 100));
+      if (_listening) {
+        await _stopMic();
+      } else {
+        await _stopping;
       }
       _sendWaiting = false;
       if (!mounted) return;
@@ -1176,10 +1249,16 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_pending.isEmpty && peek.isNotEmpty) {
       PhoneResult? pr;
       try {
-        pr = await PhoneActions.handle(peek);
+        if (NotifService.looks(peek)) {
+          if (mounted) setState(() => _activity = 'Reading your notifications...');
+          pr = await NotifService.run(peek);
+        } else {
+          pr = await PhoneActions.handle(peek);
+        }
       } catch (_) {
         pr = null;
       }
+      if (pr == null && mounted && _activity == 'Reading your notifications...') setState(() => _activity = '');
       final res = pr;
       if (res != null) {
         final chat = _chat;
@@ -3344,48 +3423,73 @@ class _ChatScreenState extends State<ChatScreen> {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Expanded(
-                          child: TextField(
-                            controller: _ctrl,
-                            minLines: 1,
-                            maxLines: 4,
-                            keyboardType: TextInputType.multiline,
-                            textInputAction: TextInputAction.newline,
-                            style: TextStyle(
-                              color: fg,
-                              fontSize: 16,
-                            ),
-                            cursorColor: fg,
-                            decoration: InputDecoration(
-                              hintText: _listening
-                                  ? 'Listening...'
-                                  : _pending.isNotEmpty
-                                      ? 'Add a message (optional)...'
-                                      : 'Type a message...',
-                              hintStyle: TextStyle(
-                                color: fg.withAlpha(130),
-                              ),
-                              border: InputBorder.none,
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 0,
-                                vertical: 14,
-                              ),
-                            ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // live wave while you speak (flat and calm when you are quiet)
+                              if (_listening)
+                                Padding(
+                                  padding: EdgeInsets.only(top: 10, bottom: _ctrl.text.isEmpty ? 10 : 0, right: 6),
+                                  child: LiveWave(
+                                    levels: _voice.wave,
+                                    color: const Color(0xFF6C8CFF),
+                                    height: _ctrl.text.isEmpty ? 28 : 22,
+                                  ),
+                                ),
+                              if (!(_listening && _ctrl.text.isEmpty))
+                                TextField(
+                                  controller: _ctrl,
+                                  readOnly: _listening,
+                                  minLines: 1,
+                                  maxLines: 4,
+                                  keyboardType: TextInputType.multiline,
+                                  textInputAction: TextInputAction.newline,
+                                  style: TextStyle(
+                                    color: fg,
+                                    fontSize: 16,
+                                  ),
+                                  cursorColor: fg,
+                                  decoration: InputDecoration(
+                                    hintText: _micWaiting
+                                        ? 'Writing what you said...'
+                                        : _pending.isNotEmpty
+                                            ? 'Add a message (optional)...'
+                                            : 'Type a message...',
+                                    hintStyle: TextStyle(
+                                      color: fg.withAlpha(130),
+                                    ),
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      horizontal: 0,
+                                      vertical: _listening ? 8 : 14,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                         Pop(
                           onTap: _toggleMic,
                           child: Tooltip(
-                            message: _listening ? 'Stop listening' : 'Speak',
+                            message: _listening ? 'Stop recording' : 'Speak',
                             child: Padding(
                               padding: const EdgeInsets.all(10),
-                              child: Icon(
-                                _listening ? Icons.stop_rounded : Icons.mic_rounded,
-                                size: 22,
-                                color: _listening
-                                    ? const Color(0xFFFF5252)
-                                    : fg.withAlpha(170),
-                              ),
+                              child: _micWaiting
+                                  ? SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(2),
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: fg.withAlpha(170)),
+                                      ),
+                                    )
+                                  : Icon(
+                                      _listening ? Icons.stop_rounded : Icons.mic_rounded,
+                                      size: 22,
+                                      color: _listening ? const Color(0xFFFF5252) : fg.withAlpha(170),
+                                    ),
                             ),
                           ),
                         ),

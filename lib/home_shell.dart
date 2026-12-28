@@ -28,26 +28,36 @@ class _HomeShellState extends State<HomeShell> {
     });
   }
 
-  Widget _btn(int i, IconData icon, String label) {
+  Widget _btn(int i, IconData on, IconData off, String label) {
     final fg = fgOf(context);
-    final on = _tab == i;
+    final sel = _tab == i;
     return Expanded(
       child: Pop(
         onTap: () => _go(i),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          height: 46,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(23),
-            color: on ? fg.withAlpha(34) : Colors.transparent,
-          ),
+        child: SizedBox(
+          height: 48,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 22, color: on ? fg : fg.withAlpha(150)),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: sel ? fg.withAlpha(30) : Colors.transparent,
+                ),
+                child: Icon(sel ? on : off, size: 22, color: sel ? fg : fg.withAlpha(140)),
+              ),
               const SizedBox(height: 1),
-              Text(label,
-                  style: TextStyle(fontSize: 10.5, decoration: TextDecoration.none, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? fg : fg.withAlpha(150))),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  decoration: TextDecoration.none,
+                  fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                  color: sel ? fg : fg.withAlpha(140),
+                ),
+              ),
             ],
           ),
         ),
@@ -75,18 +85,17 @@ class _HomeShellState extends State<HomeShell> {
         if (!keyboard)
           SafeArea(
             top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(28, 0, 28, 6),
-              child: Glass(
-                radius: 30,
-                padding: const EdgeInsets.all(5),
-                child: Row(
-                  children: [
-                    _btn(0, Icons.article_outlined, 'Reports'),
-                    _btn(1, Icons.chat_bubble_outline_rounded, 'Chat'),
-                    _btn(2, Icons.auto_awesome_outlined, 'Skills'),
-                  ],
-                ),
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: fgOf(context).withAlpha(22), width: 0.6)),
+              ),
+              padding: const EdgeInsets.fromLTRB(18, 2, 18, 0),
+              child: Row(
+                children: [
+                  _btn(0, Icons.article_rounded, Icons.article_outlined, 'Reports'),
+                  _btn(1, Icons.chat_bubble_rounded, Icons.chat_bubble_outline_rounded, 'Chat'),
+                  _btn(2, Icons.auto_awesome_rounded, Icons.auto_awesome_outlined, 'Skills'),
+                ],
               ),
             ),
           ),

@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -79,18 +82,16 @@ class UpdateCheck {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Update available'),
-          content: const Text(
-            'A newer version of Zara is ready. Tap "Update now", download the file in the browser, '
-            'then tap Install.',
+          content: Text(
+            'A newer version of Zara (build $latest) is ready. Tap "Update now": Zara downloads it here '
+            'and then asks Android to install it over the old app.',
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),
             FilledButton(
-              onPressed: () async {
+              onPressed: () {
                 Navigator.pop(ctx);
-                try {
-                  await launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication);
-                } catch (_) {}
+                if (context.mounted) InAppUpdate.start(context, link, latest);
               },
               child: const Text('Update now'),
             ),
@@ -98,5 +99,154 @@ class UpdateCheck {
         ),
       );
     } catch (_) {}
+  }
+}
+
+
+// ======================================================================
+//  IN-APP UPDATE: download the APK inside Zara (with a progress bar) and open Android's installer.
+//  No browser needed. The new app installs over the old one because both use the same Zara key.
+// ======================================================================
+
+class InAppUpdate {
+  static const _ch = MethodChannel('zara/media');
+
+  static Future<void> start(BuildContext context, String url, int build) async {
+    final progress = ValueNotifier<double>(0);
+    final label = ValueNotifier<String>('Starting download...');
+    var cancelled = false;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text('Updating Zara to build $build'),
+        content: ValueListenableBuilder<String>(
+          valueListenable: label,
+          builder: (_, text, __) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ValueListenableBuilder<double>(
+                valueListenable: progress,
+                builder: (_, v, __) => LinearProgressIndicator(value: v <= 0 ? null : v),
+              ),
+              const SizedBox(height: 12),
+              Text(text),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              cancelled = true;
+              Navigator.pop(ctx);
+            },
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+
+    File? file;
+    try {
+      final dir = await getTemporaryDirectory();
+      final done = File('${dir.path}/zara-update-$build.apk');
+      if (await done.exists() && await done.length() > 10 * 1024 * 1024) {
+        file = done;
+      } else {
+        final part = File('${dir.path}/zara-update-$build.part');
+        if (await part.exists()) await part.delete();
+        final client = http.Client();
+        try {
+          final resp = await client.send(http.Request('GET', Uri.parse(url)));
+          if (resp.statusCode != 200) throw 'download ${resp.statusCode}';
+          final total = resp.contentLength ?? 0;
+          var got = 0;
+          final sink = part.openWrite();
+          await for (final chunk in resp.stream) {
+            if (cancelled) break;
+            sink.add(chunk);
+            got += chunk.length;
+            if (total > 0) {
+              progress.value = got / total;
+              label.value = 'Downloading ${(got / 1048576).toStringAsFixed(0)} of ${(total / 1048576).toStringAsFixed(0)} MB';
+            } else {
+              label.value = 'Downloading ${(got / 1048576).toStringAsFixed(0)} MB';
+            }
+          }
+          await sink.flush();
+          await sink.close();
+          if (cancelled) {
+            try {
+              await part.delete();
+            } catch (_) {}
+            return;
+          }
+          if (total > 0 && got < total) throw 'The download was cut off.';
+          await part.rename(done.path);
+          file = done;
+        } finally {
+          client.close();
+        }
+      }
+    } catch (e) {
+      if (context.mounted && !cancelled) {
+        Navigator.of(context, rootNavigator: true).maybePop();
+        _fallback(context, url, 'The download did not finish. Check your internet and try again.');
+      }
+      return;
+    }
+
+    if (cancelled) return;
+    if (!context.mounted) return;
+
+    label.value = 'Opening the installer...';
+    progress.value = 1;
+    String res = 'error';
+    try {
+      res = (await _ch.invokeMethod('installApk', {'path': file!.path}))?.toString() ?? 'error';
+    } catch (_) {}
+
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).maybePop();
+
+    if (res == 'permission') {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('One-time permission'),
+          content: const Text(
+            'Android needs your OK to let Zara install its own update. I opened that setting: switch '
+            '"Allow from this source" on, come back here and tap Update again. The file is already downloaded.',
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+    } else if (res != 'started') {
+      _fallback(context, url, 'The installer could not be opened.');
+    }
+  }
+
+  static void _fallback(BuildContext context, String url, String why) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Update'),
+        content: Text('$why You can also download it in the browser.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+              } catch (_) {}
+            },
+            child: const Text('Open browser'),
+          ),
+        ],
+      ),
+    );
   }
 }

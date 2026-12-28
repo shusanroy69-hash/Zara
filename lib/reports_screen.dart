@@ -1,11 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 
 import 'attachment_pipeline.dart';
 import 'config.dart';
 import 'glass_ui.dart';
+import 'tts_service.dart';
 
 // ======================================================================
 //  REPORTS TAB
@@ -27,6 +29,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String _updated = '';
   List<Map<String, dynamic>> _sections = [];
   final _city = TextEditingController();
+  final _tts = FlutterTts();
+  bool _speaking = false;
 
   @override
   void initState() {
@@ -36,6 +40,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   @override
   void dispose() {
+    NaturalTts.instance.stop();
+    _tts.stop();
     _city.dispose();
     super.dispose();
   }
@@ -101,6 +107,45 @@ class _ReportsScreenState extends State<ReportsScreen> {
     await _load(true);
   }
 
+  // Reads the whole report aloud (natural voice; the phone's own voice if that is not available).
+  Future<void> _listen() async {
+    if (_speaking) {
+      await NaturalTts.instance.stop();
+      await _tts.stop();
+      if (mounted) setState(() => _speaking = false);
+      return;
+    }
+    if (_sections.isEmpty) return;
+
+    final b = StringBuffer();
+    b.writeln(_day.isEmpty ? "Today's report." : "Report for $_day.");
+    for (final s in _sections) {
+      final t = (s['title'] ?? '').toString().trim();
+      final x = (s['text'] ?? '').toString().trim();
+      if (t.isNotEmpty) b.writeln('$t.');
+      if (x.isNotEmpty) b.writeln('$x.');
+    }
+    final text = NaturalTts.clean(b.toString());
+    final lang = NaturalTts.langOf(text);
+
+    setState(() => _speaking = true);
+    await NaturalTts.instance.speak(
+      text,
+      lang,
+      fallback: (rest) async {
+        if (!mounted || !_speaking) return;
+        await _tts.setLanguage(lang);
+        _tts.setCompletionHandler(() {
+          if (mounted) setState(() => _speaking = false);
+        });
+        await _tts.speak(rest);
+      },
+      done: () {
+        if (mounted) setState(() => _speaking = false);
+      },
+    );
+  }
+
   IconData _icon(String k) {
     switch (k) {
       case 'cloud':
@@ -153,6 +198,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         ],
                       ),
                     ),
+                    GlassIconButton(
+                      icon: _speaking ? Icons.stop_rounded : Icons.volume_up_rounded,
+                      tip: _speaking ? 'Stop' : 'Listen to the report',
+                      onTap: (_loading || _sections.isEmpty) && !_speaking ? null : _listen,
+                    ),
+                    const SizedBox(width: 6),
                     GlassIconButton(icon: Icons.refresh_rounded, tip: 'Refresh', onTap: _loading ? null : () => _load(true)),
                   ],
                 ),

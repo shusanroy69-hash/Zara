@@ -172,6 +172,26 @@ class DeviceService {
     return list;
   }
 
+  // First names from the contacts, given to the voice-to-text engine so names are spelled right.
+  static Future<String> nameHints() async {
+    if (!contactsOn) return '';
+    try {
+      final all = await _all();
+      final out = <String>[];
+      final seen = <String>{};
+      for (final c in all) {
+        final first = c.displayName.trim().split(RegExp(r'\s+')).first;
+        if (first.length < 2 || first.length > 15) continue;
+        if (!RegExp(r'^[\p{L}]+$', unicode: true).hasMatch(first)) continue;
+        if (seen.add(first.toLowerCase())) out.add(first);
+        if (out.length >= 40) break;
+      }
+      return out.join(', ');
+    } catch (_) {
+      return '';
+    }
+  }
+
   static String _digits(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');
 
   // Sound-spelled name words of every contact, made once and reused while the cache is fresh.

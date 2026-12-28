@@ -27,6 +27,19 @@ class NaturalTts {
 
   static const int _chunk = 520;
 
+  static String langOf(String t) {
+    if (RegExp(r'[\u0980-\u09FF]').hasMatch(t)) return 'bn-IN';
+    if (RegExp(r'[\u0900-\u097F]').hasMatch(t)) return 'hi-IN';
+    return 'en-IN';
+  }
+
+  // Plain text that is pleasant to hear (no links, symbols or emoji).
+  static String clean(String t) => t
+      .replaceAll(RegExp(r'https?://\S+'), ' ')
+      .replaceAll(RegExp(r'[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]', unicode: true), '')
+      .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+      .replaceAll(RegExp(r'[*_`>~#|]'), ' ');
+
   static List<String> split(String text) {
     final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (clean.isEmpty) return [];

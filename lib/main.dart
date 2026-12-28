@@ -40,6 +40,7 @@ import 'tts_service.dart';
 import 'home_shell.dart';
 import 'update_check.dart';
 import 'media_control.dart';
+import 'phone_actions.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'image_viewer.dart';
 import 'poster_compose.dart';
@@ -652,6 +653,11 @@ class _ChatScreenState extends State<ChatScreen> {
   String _ttsLang(String t) {
     if (RegExp(r'[\u0980-\u09FF]').hasMatch(t)) return 'bn-IN';
     if (RegExp(r'[\u0900-\u097F]').hasMatch(t)) return 'hi-IN';
+    // Hindi written in English letters ("aap kaise ho") is read with the Hindi voice
+    final hinglish = RegExp(
+        r'\b(hai|hain|nahi|nahin|kya|aap|main|mein|mera|meri|tum|tumhara|kaise|kaisi|accha|achha|theek|thik|bahut|bhi|toh|kar|karo|karna|raha|rahi|rahe|hoga|hogi|liye|lekin|aur|yeh|woh|abhi|mujhe|tumhe|batao|bolo|chalo|kyun|kyu|ji|haan|dost|yaar)\b',
+        caseSensitive: false);
+    if (hinglish.allMatches(t).length >= 3) return 'hi-IN';
     return 'en-IN';
   }
 
@@ -663,7 +669,8 @@ class _ChatScreenState extends State<ChatScreen> {
       .replaceAll('|', ', ')
       .replaceAll(RegExp(r'^\s*#{1,6}\s*', multiLine: true), '')
       .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
-      .replaceAll(RegExp(r'[*_`>]'), '');
+      .replaceAll(RegExp(r'[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]', unicode: true), '')
+      .replaceAll(RegExp(r'[*_`>~]'), '');
 
   Future<void> _stopSpeaking() async {
     await NaturalTts.instance.stop();
@@ -1160,6 +1167,34 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           },
         );
+        return;
+      }
+    }
+
+    // Alarm / timer / reminder / open app / WhatsApp & SMS draft / Maps: done on the phone itself.
+    if (_pending.isEmpty && peek.isNotEmpty) {
+      PhoneResult? pr;
+      try {
+        pr = await PhoneActions.handle(peek);
+      } catch (_) {
+        pr = null;
+      }
+      final res = pr;
+      if (res != null) {
+        final chat = _chat;
+        if (chat.title == kNewChatTitle) chat.title = _makeChatTitle(peek);
+        if (mounted) {
+          setState(() {
+            chat.msgs.add(Msg(peek, true));
+            chat.msgs.add(Msg(res.reply, false, info: 'Phone'));
+            _ctrl.clear();
+            _loading = false;
+            _activity = '';
+          });
+          _scrollDown();
+        }
+        chat.updated = DateTime.now().millisecondsSinceEpoch;
+        await ChatStore.save(chat);
         return;
       }
     }

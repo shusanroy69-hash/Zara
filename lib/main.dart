@@ -40,6 +40,7 @@ import 'tts_service.dart';
 import 'home_shell.dart';
 import 'update_check.dart';
 import 'media_control.dart';
+import 'md_view.dart' show LinkText;
 import 'phone_actions.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'image_viewer.dart';
@@ -3125,8 +3126,8 @@ class _ChatScreenState extends State<ChatScreen> {
                         if (m.attachments.isNotEmpty && m.text.isNotEmpty)
                           const SizedBox(height: 8),
                         if (m.text.isNotEmpty)
-                          SelectableText(
-                            m.text,
+                          LinkText(
+                            text: m.text,
                             style: TextStyle(
                               color: fg,
                               fontSize: 15.5,

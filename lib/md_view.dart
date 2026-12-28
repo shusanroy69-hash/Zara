@@ -263,3 +263,79 @@ class _MdViewState extends State<MdView> {
     );
   }
 }
+
+// Plain text (your own messages) where only the links are made tappable.
+class LinkText extends StatefulWidget {
+  final String text;
+  final TextStyle style;
+  const LinkText({super.key, required this.text, required this.style});
+
+  @override
+  State<LinkText> createState() => _LinkTextState();
+}
+
+class _LinkTextState extends State<LinkText> {
+  final List<TapGestureRecognizer> _rec = [];
+  static final _url = RegExp(r'(https?://[^\s<>"\)\]]+|www\.[^\s<>"\)\]]+)');
+
+  void _clear() {
+    for (final r in _rec) {
+      r.dispose();
+    }
+    _rec.clear();
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _open(String u) async {
+    final full = u.startsWith('www.') ? 'https://$u' : u;
+    try {
+      await launchUrl(Uri.parse(full), mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _clear();
+    final s = widget.text;
+    final st = widget.style;
+    if (!_url.hasMatch(s)) return SelectableText(s, style: st);
+
+    const blue = Color(0xFF4F9DFF);
+    final spans = <InlineSpan>[];
+    var last = 0;
+    for (final m in _url.allMatches(s)) {
+      if (m.start > last) spans.add(TextSpan(text: s.substring(last, m.start)));
+      var u = m.group(0)!;
+      var tail = '';
+      final t = RegExp(r'[.,;:!?]+$').firstMatch(u);
+      if (t != null) {
+        tail = t.group(0)!;
+        u = u.substring(0, u.length - tail.length);
+      }
+      final r = TapGestureRecognizer()..onTap = () => _open(u);
+      _rec.add(r);
+      spans.add(WidgetSpan(
+        alignment: PlaceholderAlignment.middle,
+        child: Padding(
+          padding: const EdgeInsets.only(right: 2),
+          child: Icon(Icons.north_east_rounded, size: (st.fontSize ?? 15) - 2, color: blue),
+        ),
+      ));
+      spans.add(TextSpan(
+        text: u,
+        style: st.copyWith(color: blue, decoration: TextDecoration.underline, decorationColor: blue),
+        recognizer: r,
+      ));
+      if (tail.isNotEmpty) spans.add(TextSpan(text: tail));
+      last = m.end;
+    }
+    if (last < s.length) spans.add(TextSpan(text: s.substring(last)));
+
+    return SelectionArea(child: Text.rich(TextSpan(children: spans, style: st)));
+  }
+}

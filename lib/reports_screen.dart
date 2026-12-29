@@ -278,6 +278,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                   const SizedBox(height: 4),
                                   Text((s['text'] ?? '').toString(),
                                       style: TextStyle(fontSize: 14, height: 1.4, color: fg.withAlpha(215))),
+                                  if (s['warn'] == true)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Text('⚠ Might be inaccurate. Please verify.',
+                                          style: TextStyle(fontSize: 11.5, color: const Color(0xFFE0A030))),
+                                    ),
                                 ],
                               ),
                             ),

@@ -117,9 +117,17 @@ class DeviceService {
     return pcalOn && _calWords.hasMatch(text) && !explicitGoogleCalendar(text);
   }
 
+  // The Stop button closes the running request.
+  static http.Client _client = http.Client();
+
+  static void cancel() {
+    _client.close();
+    _client = http.Client();
+  }
+
   static Future<Map<String, dynamic>?> plan(String text) async {
     try {
-      final r = await http
+      final r = await _client
           .post(
             Uri.parse('$backendUrl/device/plan'),
             headers: await _headers(),
@@ -145,7 +153,7 @@ class DeviceService {
 
   static Future<String?> answer(String text, String tool, Object? result) async {
     try {
-      final r = await http
+      final r = await _client
           .post(
             Uri.parse('$backendUrl/device/answer'),
             headers: await _headers(),

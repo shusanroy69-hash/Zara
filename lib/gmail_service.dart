@@ -137,6 +137,15 @@ class GmailService {
     );
   }
 
+  // The Stop button: closes the running request (and makes sure it is not sent again).
+  static http.Client? _liveClient;
+  static bool _cancelled = false;
+
+  static void cancel() {
+    _cancelled = true;
+    _liveClient?.close();
+  }
+
   // Same as ask(), but the backend reports each step while it works (for the live preview).
   // If the live mode is not available, it quietly falls back to the normal ask().
   static Future<GmailReply> askLive(
@@ -146,6 +155,8 @@ class GmailService {
     required void Function(String step, Map<String, dynamic>? data) onStep,
   }) async {
     final client = http.Client();
+    _liveClient = client;
+    _cancelled = false;
     var gotEvent = false;
 
     try {
@@ -194,6 +205,7 @@ class GmailService {
 
       return result ?? const GmailReply(text: 'Gmail stopped before finishing. Please try again.', isError: true);
     } catch (_) {
+      if (_cancelled) return const GmailReply();
       if (!gotEvent) return ask(text, history, hints: hints);
       return const GmailReply(text: 'The connection to Gmail was interrupted. Please try again.', isError: true);
     } finally {

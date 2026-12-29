@@ -1055,6 +1055,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!_preparing) return;
 
     _cancelPrep = true;
+    DeviceService.cancel();
 
     // Closing the connection stops the running upload; a fresh one is made for the next try.
     _upClient.close();
@@ -1165,6 +1166,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!_loading) return;
 
     _stopRequested = true;
+    GmailService.cancel();
+    ExtraService.cancel();
+    DeviceService.cancel();
 
     if (mounted) {
       setState(() {
@@ -1250,15 +1254,19 @@ class _ChatScreenState extends State<ChatScreen> {
       PhoneResult? pr;
       try {
         if (NotifService.looks(peek)) {
-          if (mounted) setState(() => _activity = 'Reading your notifications...');
+          _cancelPrep = false;
+          if (mounted) setState(() => _preparing = true);
+          _note('Reading your notifications...');
           pr = await NotifService.run(peek);
+          if (mounted) setState(() => _preparing = false);
+          if (_cancelPrep) return; // stopped: the message stays in the box
         } else {
           pr = await PhoneActions.handle(peek);
         }
       } catch (_) {
         pr = null;
+        if (mounted && _preparing) setState(() => _preparing = false);
       }
-      if (pr == null && mounted && _activity == 'Reading your notifications...') setState(() => _activity = '');
       final res = pr;
       if (res != null) {
         final chat = _chat;
@@ -1280,10 +1288,12 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     if (_pending.isEmpty && peek.isNotEmpty && DeviceService.maybe(peek)) {
+      _cancelPrep = false;
       setState(() => _preparing = true);
       devicePlan = await DeviceService.plan(peek);
       if (mounted) setState(() => _preparing = false);
       if (!mounted) return;
+      if (_cancelPrep) return; // stopped: the message stays in the box
 
       final tool0 = (devicePlan?['tool'] ?? '').toString();
 
@@ -1710,6 +1720,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _deviceFinish(Chat chat, String reply, {bool error = false, Map<String, dynamic>? live}) async {
     if (!mounted) return;
+    if (_stopRequested) {
+      _stopRequested = false;
+      setState(() {
+        chat.msgs.add(Msg('You stopped this response. No further response was generated.', false, isNotice: true));
+        _bot = null;
+        _loading = false;
+        _activity = '';
+      });
+      await ChatStore.save(chat);
+      return;
+    }
     setState(() {
       chat.msgs.add(Msg(reply, false, isError: error, info: error ? null : 'Phone', live: live));
       _bot = null;
@@ -1775,7 +1796,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (opts.length == 1) {
           final o = opts.first;
           final number = o['number'].toString();
-          final ok = await DeviceService.dial(number);
+          final ok = _stopRequested ? false : await DeviceService.dial(number);
           await _deviceFinish(
             chat,
             ok
@@ -2110,7 +2131,9 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _scrollDown();
 
-    final r = await ExtraService.askLive(
+    final r = _stopRequested
+        ? const GmailReply()
+        : await ExtraService.askLive(
       text,
       history,
       features,
@@ -2319,7 +2342,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final hints = await DeviceService.contactHints(text);
 
-    final r = await GmailService.askLive(
+    final r = _stopRequested
+        ? const GmailReply()
+        : await GmailService.askLive(
       text,
       history,
       hints: hints,
@@ -3534,6 +3559,93 @@ class _ChatScreenState extends State<ChatScreen> {
 
   // ---------- drawer ----------
 
+  // ---------- chat history grouped by day (newest day first, newest chat first) ----------
+
+  static const _monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  String _clock12(DateTime d) {
+    final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+    return '$h:${d.minute.toString().padLeft(2, '0')} ${d.hour >= 12 ? 'PM' : 'AM'}';
+  }
+
+  String _dayTitle(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final that = DateTime(d.year, d.month, d.day);
+    final diff = today.difference(that).inDays;
+    final date = '${d.day} ${_monthNames[d.month - 1]} ${d.year}';
+    if (diff == 0) return 'Today  ·  $date';
+    if (diff == 1) return 'Yesterday  ·  $date';
+    return date;
+  }
+
+  List<Widget> _chatRows(Color fg) {
+    final list = List<Chat>.from(_chats)..sort((a, b) => b.updated.compareTo(a.updated));
+    final out = <Widget>[];
+    String lastKey = '';
+
+    for (final c in list) {
+      final d = DateTime.fromMillisecondsSinceEpoch(c.updated);
+      final key = '${d.year}-${d.month}-${d.day}';
+
+      if (key != lastKey) {
+        lastKey = key;
+        out.add(Padding(
+          padding: EdgeInsets.only(top: out.isEmpty ? 0 : 10, bottom: 8),
+          child: Text(_dayTitle(d), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: fg.withAlpha(190))),
+        ));
+      }
+
+      // when this chat was started (first message); older chats without a time use the last-change time
+      var startMs = 0;
+      for (final m in c.msgs) {
+        if (m.ts > 0) {
+          startMs = m.ts;
+          break;
+        }
+      }
+      final st = DateTime.fromMillisecondsSinceEpoch(startMs > 0 ? startMs : c.updated);
+      final sameDay = st.year == d.year && st.month == d.month && st.day == d.day;
+      final started = sameDay ? 'Started ${_clock12(st)}' : 'Started ${st.day} ${_monthNames[st.month - 1]}, ${_clock12(st)}';
+
+      out.add(Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Pop(
+          onTap: () => _openChat(c),
+          child: GlassBox(
+            highlight: c.id == _chat.id,
+            padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        c.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: fg),
+                      ),
+                      Text(started, style: TextStyle(fontSize: 12, color: fg.withAlpha(150))),
+                    ],
+                  ),
+                ),
+                GlassIconButton(
+                  icon: Icons.delete_outline_rounded,
+                  size: 32,
+                  tip: 'Delete chat',
+                  onTap: () => _deleteChat(c),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ));
+    }
+    return out;
+  }
+
   Widget _drawer() {
     final fg = fgOf(context);
     final pinnedItems = <Widget>[];
@@ -3643,70 +3755,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               ...pinnedItems,
                               const Divider(height: 18),
                             ],
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Text('Recent chats',
-                                  style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
-                            ),
-                            ..._chats.map((c) {
-                            final d =
-                                DateTime.fromMillisecondsSinceEpoch(
-                              c.updated,
-                            );
-
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Pop(
-                                onTap: () => _openChat(c),
-                                child: GlassBox(
-                                  highlight: c.id == _chat.id,
-                                  padding: const EdgeInsets.fromLTRB(
-                                    14,
-                                    8,
-                                    6,
-                                    8,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              c.title,
-                                              maxLines: 1,
-                                              overflow:
-                                                  TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 15,
-                                                fontWeight:
-                                                    FontWeight.w600,
-                                                color: fg,
-                                              ),
-                                            ),
-                                            Text(
-                                              '${d.day}/${d.month}/${d.year}',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: fg.withAlpha(150),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      GlassIconButton(
-                                        icon: Icons.delete_outline_rounded,
-                                        size: 32,
-                                        tip: 'Delete chat',
-                                        onTap: () => _deleteChat(c),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            );
-                          }),
+                            ..._chatRows(fg),
                           ],
                         ),
                 ),
@@ -4453,7 +4502,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     children: [
                       Expanded(
                         child: Text(
-                          kBuildNumber == 0 ? 'Zara (local build)' : 'Zara build $kBuildNumber',
+                          kBuildNumber == 0 ? 'Zara (local build)' : 'Zara $kVersionLabel',
                           style: TextStyle(fontWeight: FontWeight.w700, color: fg),
                         ),
                       ),

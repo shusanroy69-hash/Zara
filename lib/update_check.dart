@@ -16,56 +16,37 @@ import 'package:url_launcher/url_launcher.dart';
 
 // Set by the build (--dart-define=BUILD_NUMBER=...). 0 means a local/unknown build.
 const int kBuildNumber = int.fromEnvironment('BUILD_NUMBER', defaultValue: 0);
+const String kAppVersion = String.fromEnvironment('APP_VERSION', defaultValue: '');
+
+// e.g. "v1.0.217" (older builds without a version name show "build 217")
+String get kVersionLabel => kAppVersion.isNotEmpty ? 'v$kAppVersion' : 'build $kBuildNumber';
+
+class _Release {
+  final int build;
+  final String label;
+  final String url;
+  const _Release(this.build, this.label, this.url);
+}
 
 class UpdateCheck {
-  // Used by the "Check for update" button in Skills. Always tells the user what happened.
-  static Future<void> manual(BuildContext context) async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    void say(String t) => messenger?.showSnackBar(SnackBar(content: Text(t)));
-    try {
-      final r = await http
-          .get(Uri.parse(_api), headers: {'accept': 'application/vnd.github+json'})
-          .timeout(const Duration(seconds: 12));
-      if (r.statusCode != 200) {
-        say('Could not check (GitHub answered ${r.statusCode}).');
-        return;
-      }
-      final j = jsonDecode(r.body);
-      final tag = (j is Map ? (j['tag_name'] ?? '') : '').toString();
-      final latest = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-      if (kBuildNumber == 0) {
-        say('This build has no version number, so it cannot compare. Newest on GitHub: $latest.');
-        return;
-      }
-      if (latest <= kBuildNumber) {
-        say('You have the newest version (build $kBuildNumber).');
-        return;
-      }
-      _done = false;
-      if (context.mounted) await run(context);
-    } catch (_) {
-      say('Could not check. Please check your internet connection.');
-    }
-  }
-
-  static const _api = 'https://api.github.com/repos/shusanroy69-hash/Zara/releases/latest';
+  static const _api = 'https://api.github.com/repos/shusanroy69-hash/Zara/releases?per_page=20';
   static bool _done = false;
 
-  static Future<void> run(BuildContext context) async {
-    if (_done || kBuildNumber == 0) return;
-    _done = true;
-    try {
-      final r = await http
-          .get(Uri.parse(_api), headers: {'accept': 'application/vnd.github+json'})
-          .timeout(const Duration(seconds: 10));
-      if (r.statusCode != 200) return;
-      final j = jsonDecode(r.body);
-      if (j is! Map) return;
-      final tag = (j['tag_name'] ?? '').toString();
-      final latest = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-      if (latest <= kBuildNumber) return;
-
-      String? url;
+  // The release with the highest build number that has an APK (so several quick uploads
+  // can never offer an older build). Returns null if GitHub could not be asked.
+  static Future<_Release?> _newest() async {
+    final r = await http
+        .get(Uri.parse(_api), headers: {'accept': 'application/vnd.github+json'})
+        .timeout(const Duration(seconds: 12));
+    if (r.statusCode != 200) return null;
+    final list = jsonDecode(r.body);
+    if (list is! List) return null;
+    _Release? best;
+    for (final j in list) {
+      if (j is! Map || j['draft'] == true || j['prerelease'] == true) continue;
+      final build = int.tryParse((j['tag_name'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      if (build <= (best?.build ?? 0)) continue;
+      String url = '';
       final assets = j['assets'];
       if (assets is List) {
         for (final a in assets) {
@@ -75,15 +56,54 @@ class UpdateCheck {
           }
         }
       }
-      if (url == null || url.isEmpty || !context.mounted) return;
-      final link = url;
+      if (url.isEmpty) continue;
+      final m = RegExp(r'v(\d+(?:\.\d+)+)').firstMatch((j['name'] ?? '').toString());
+      best = _Release(build, m != null ? 'v${m.group(1)}' : 'build $build', url);
+    }
+    return best;
+  }
+
+  // Used by the "Check for update" button in Skills. Always tells the user what happened.
+  static Future<void> manual(BuildContext context) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    void say(String t) => messenger?.showSnackBar(SnackBar(content: Text(t)));
+    try {
+      final rel = await _newest();
+      if (rel == null) {
+        say('Could not check GitHub right now. Please try again later.');
+        return;
+      }
+      if (kBuildNumber == 0) {
+        say('This build has no version number, so it cannot compare. Newest: ${rel.label}.');
+        return;
+      }
+      if (rel.build <= kBuildNumber) {
+        say('You have the newest version ($kVersionLabel).');
+        return;
+      }
+      _done = false;
+      if (context.mounted) await run(context);
+    } catch (_) {
+      say('Could not check. Please check your internet connection.');
+    }
+  }
+
+  static Future<void> run(BuildContext context) async {
+    if (_done || kBuildNumber == 0) return;
+    _done = true;
+    try {
+      final rel = await _newest();
+      if (rel == null || rel.build <= kBuildNumber || !context.mounted) return;
+      final latest = rel.build;
+      final link = rel.url;
 
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Update available'),
           content: Text(
-            'A newer version of Zara (build $latest) is ready. Tap "Update now": Zara downloads it here '
+            'Current version: $kVersionLabel\nNew version: ${rel.label}\n\n'
+            'A newer version of Zara is ready. Tap "Update now": Zara downloads it here '
             'and then asks Android to install it over the old app.',
           ),
           actions: [

@@ -63,7 +63,7 @@ class ExtraService {
       r'\btasks?\b|to-?do|todo|टास्क|टू-?डू|টাস্ক',
       caseSensitive: false,
     ),
-    'drive': RegExp(r'\bdrive\b|google doc|gdoc|ड्राइव|ডাইভ', caseSensitive: false),
+    'drive': RegExp(r'\bdrive\b|google doc|gdoc|ड्राइव|ডাইভ|\bsheets?\b|spreadsheet|शीट|expense|kharch|खर्च|hisaa?b|हिसाब|\bnotes?\b|नोट(?!िफ)', caseSensitive: false),
     'youtube': RegExp(
       r'youtube|you tube|यूट्यूब|यू ट्यूब|यूट्युब|playlist|प्लेलिस्ट|subscriptions?|ইউটিউব',
       caseSensitive: false,

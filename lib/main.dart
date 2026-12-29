@@ -44,6 +44,8 @@ import 'update_check.dart';
 import 'media_control.dart';
 import 'md_view.dart' show LinkText;
 import 'phone_actions.dart';
+import 'push_service.dart';
+import 'schedule_service.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'image_viewer.dart';
 import 'poster_compose.dart';
@@ -463,7 +465,10 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) UpdateCheck.run(context);
+      if (mounted) {
+        UpdateCheck.run(context);
+        PushService.start(context);
+      }
     });
 
     if (!backendUrl.startsWith('PASTE')) {
@@ -1245,6 +1250,48 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           },
         );
+        return;
+      }
+    }
+
+    // "Send this tomorrow at 9" / "show scheduled messages"
+    if (_pending.isEmpty && peek.isNotEmpty && ScheduleService.wantsList(peek)) {
+      _ctrl.clear();
+      await ScheduleService.showList(context);
+      return;
+    }
+    if (_pending.isEmpty && peek.isNotEmpty && ScheduleService.looks(peek)) {
+      Map<String, dynamic>? plan;
+      _cancelPrep = false;
+      setState(() => _preparing = true);
+      try {
+        plan = await ScheduleService.parse(peek);
+      } catch (_) {
+        if (mounted) setState(() => _preparing = false);
+        _note('Scheduling could not be checked. Your message is still in the box.');
+        return;
+      }
+      if (mounted) setState(() => _preparing = false);
+      if (!mounted || _cancelPrep) return;
+      if (plan != null) {
+        final reply = await ScheduleService.confirm(context, plan);
+        if (!mounted) return;
+        if (reply == null) {
+          _note('Not scheduled. Your message is still in the box.');
+          return;
+        }
+        final chat = _chat;
+        if (chat.title == kNewChatTitle) chat.title = _makeChatTitle(peek);
+        setState(() {
+          chat.msgs.add(Msg(peek, true));
+          chat.msgs.add(Msg(reply, false, info: 'Schedule'));
+          _ctrl.clear();
+          _loading = false;
+          _activity = '';
+        });
+        _scrollDown();
+        chat.updated = DateTime.now().millisecondsSinceEpoch;
+        await ChatStore.save(chat);
         return;
       }
     }

@@ -6,6 +6,7 @@ import 'glass_ui.dart';
 import 'profile_model.dart';
 import 'profile_screen.dart';
 import 'profile_service.dart';
+import 'push_service.dart';
 
 // Account page: profile details, edit, export, clear all, sign out.
 // (Moved here from Settings.)
@@ -75,6 +76,7 @@ class _AccountScreenState extends State<AccountScreen> {
 
   Future<void> _signOut() async {
     try {
+      await PushService.unregister();
       await Supabase.instance.client.auth.signOut();
       // Go straight back to the sign-in page.
       if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);

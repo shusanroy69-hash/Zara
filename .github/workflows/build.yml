@@ -555,6 +555,39 @@ jobs:
               print("Notification reader service added:", cls)
           PY
 
+      - name: Add Firebase (push notifications)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from xml.sax.saxutils import escape
+          raw = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+          if not raw:
+              print("::warning::No GOOGLE_SERVICES_JSON secret - push notifications are off in this build")
+              raise SystemExit(0)
+          try:
+              j = json.loads(raw)
+              info = j["project_info"]
+              client = next(c for c in j["client"] if c["client_info"]["android_client_info"]["package_name"] == "com.example.my_agent")
+              values = {
+                  "google_app_id": client["client_info"]["mobilesdk_app_id"],
+                  "google_api_key": client["api_key"][0]["current_key"],
+                  "gcm_defaultSenderId": info["project_number"],
+                  "project_id": info["project_id"],
+                  "google_storage_bucket": info.get("storage_bucket", ""),
+              }
+          except Exception:
+              print("::warning::GOOGLE_SERVICES_JSON is wrong (paste the whole file; package com.example.my_agent) - push is off")
+              raise SystemExit(0)
+          out = Path("android/app/src/main/res/values/firebase.xml")
+          out.parent.mkdir(parents=True, exist_ok=True)
+          body = "".join(f'    <string name="{k}" translatable="false">{escape(v)}</string>\n' for k, v in values.items() if v)
+          out.write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n' + body + "</resources>\n")
+          print("Firebase values added")
+          PY
+
       - name: Sign with the fixed Zara key (so new versions install over the old app)
         env:
           ZARA_KEYSTORE_B64: ${{ secrets.ZARA_KEYSTORE_B64 }}
@@ -631,6 +664,58 @@ jobs:
             --target "${{ github.sha }}" \
             --title "Zara v$ZARA_VERSION (build ${{ github.run_number }})" \
             --notes "APK built from commit ${{ github.sha }}"
+
+      - name: Notify every phone about the new version
+        continue-on-error: true
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, subprocess, tempfile, time
+          import urllib.parse, urllib.request
+          raw = os.environ.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
+          if not raw:
+              print("::warning::No FIREBASE_SERVICE_ACCOUNT secret - no update notification sent")
+              raise SystemExit(0)
+          sa = json.loads(raw)
+
+          def b64(data):
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          now = int(time.time())
+          unsigned = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode()) + "." + b64(json.dumps({
+              "iss": sa["client_email"],
+              "scope": "https://www.googleapis.com/auth/firebase.messaging",
+              "aud": "https://oauth2.googleapis.com/token",
+              "iat": now,
+              "exp": now + 600,
+          }).encode())
+          with tempfile.NamedTemporaryFile("w", delete=False) as f:
+              f.write(sa["private_key"])
+              key = f.name
+          try:
+              sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=unsigned.encode(), capture_output=True, check=True).stdout
+          finally:
+              os.unlink(key)
+          form = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": unsigned + "." + b64(sig)}).encode()
+          token = json.load(urllib.request.urlopen("https://oauth2.googleapis.com/token", form, timeout=30))["access_token"]
+          message = {"message": {
+              "topic": "zara-updates",
+              "notification": {
+                  "title": "\u2728 New update available",
+                  "body": "Update Zara to " + os.environ.get("ZARA_VERSION", "the new version") + " and explore new features \U0001F680",
+              },
+              "data": {"type": "update"},
+              "android": {"priority": "HIGH", "collapse_key": "zara-update"},
+          }}
+          req = urllib.request.Request(
+              "https://fcm.googleapis.com/v1/projects/" + sa["project_id"] + "/messages:send",
+              data=json.dumps(message).encode(),
+              headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+          )
+          urllib.request.urlopen(req, timeout=30)
+          print("Update notification sent")
+          PY
 
       - name: Upload APK Artifact
         continue-on-error: true

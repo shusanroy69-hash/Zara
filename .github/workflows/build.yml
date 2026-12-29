@@ -563,6 +563,14 @@ jobs:
           import json, os
           from pathlib import Path
           from xml.sax.saxutils import escape
+          # An ML Kit plugin brings an old firebase-iid that clashes with firebase-messaging.
+          # Version 21.1.0 is the one that works together with it.
+          for name in ("android/app/build.gradle.kts", "android/app/build.gradle"):
+              f = Path(name)
+              if f.exists():
+                  f.write_text(f.read_text() + '\ndependencies {\n    implementation("com.google.firebase:firebase-iid:21.1.0")\n}\n')
+                  print("firebase-iid pinned in", name)
+                  break
           raw = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
           if not raw:
               print("::warning::No GOOGLE_SERVICES_JSON secret - push notifications are off in this build")

@@ -8,4 +8,4 @@ keep_vars = true
 binding = "AI"
 
 [triggers]
-crons = ["30 0 * * *"]
+crons = ["30 0 * * *", "* * * * *"]

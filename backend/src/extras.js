@@ -52,6 +52,8 @@ function addDays(date, n) {
 
 // ---------------------------------------------------------------- Google API helper
 const API_NAMES = {
+  'sheets.googleapis.com': 'Google Sheets',
+  'docs.googleapis.com': 'Google Docs',
   'www.googleapis.com/calendar': 'Google Calendar',
   'tasks.googleapis.com': 'Google Tasks',
   'www.googleapis.com/drive': 'Google Drive',
@@ -493,6 +495,68 @@ async function tgSend(env, chat, text) {
   await tg(env, 'sendMessage', { chat_id: id, text: t });
 }
 
+// ---------------------------------------------------------------- Sheets and Docs
+const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+const DOC_MIME = 'application/vnd.google-apps.document';
+
+async function findByName(env, uid, name, mimeType, mine = false) {
+  const safe = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const q = encodeURIComponent(`name = '${safe}' and mimeType = '${mimeType}' and trashed = false${mine ? " and appProperties has { key='zara' and value='1' }" : ''}`);
+  const r = await gapi(env, uid, `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=1&fields=files(id,name,webViewLink)`);
+  return r?.files?.[0] || null;
+}
+
+const markMine = (env, uid, id) =>
+  gapi(env, uid, `https://www.googleapis.com/drive/v3/files/${id}`, { method: 'PATCH', body: { appProperties: { zara: '1' } } });
+
+const cell = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : String(v ?? '').slice(0, 500));
+
+async function sheetAdd(env, uid, a) {
+  const name = clean(a.sheet || 'Zara Sheet', 80);
+  const rows = (Array.isArray(a.rows) ? a.rows : []).slice(0, 50).map((r) => (Array.isArray(r) ? r : [r]).slice(0, 12).map(cell));
+  if (!rows.length) throw new GErr('bad', 'There is nothing to add.');
+  let f = await findByName(env, uid, name, SHEET_MIME, true);
+  if (!f) {
+    const s = await gapi(env, uid, 'https://sheets.googleapis.com/v4/spreadsheets', { method: 'POST', body: { properties: { title: name } } });
+    f = { id: s.spreadsheetId, name, webViewLink: s.spreadsheetUrl };
+    await markMine(env, uid, f.id);
+    const cols = (Array.isArray(a.columns) ? a.columns : []).slice(0, 12).map(cell);
+    if (cols.length) rows.unshift(cols);
+  }
+  // RAW: text can never turn into a formula
+  await gapi(env, uid, `https://sheets.googleapis.com/v4/spreadsheets/${f.id}/values/A1:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+    method: 'POST',
+    body: { values: rows },
+  });
+  return { name, link: f.webViewLink || `https://docs.google.com/spreadsheets/d/${f.id}` };
+}
+
+async function sheetRead(env, uid, a) {
+  const name = clean(a.sheet || 'Zara Sheet', 80);
+  const f = (await findByName(env, uid, name, SHEET_MIME, true)) || (await findByName(env, uid, name, SHEET_MIME));
+  if (!f) return { name, rows: [], note: 'No sheet with this name.' };
+  const r = await gapi(env, uid, `https://sheets.googleapis.com/v4/spreadsheets/${f.id}/values/A1:L1000`);
+  return { name, link: f.webViewLink, rows: (r?.values || []).slice(-200) };
+}
+
+async function noteAdd(env, uid, a) {
+  const name = clean(a.doc || 'Zara Notes', 80);
+  const text = String(a.text || '').trim().slice(0, 5000);
+  if (!text) throw new GErr('bad', 'There is nothing to write.');
+  let f = await findByName(env, uid, name, DOC_MIME, true);
+  if (!f) {
+    const d = await gapi(env, uid, 'https://docs.googleapis.com/v1/documents', { method: 'POST', body: { title: name } });
+    f = { id: d.documentId };
+    await markMine(env, uid, f.id);
+  }
+  const stamp = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  await gapi(env, uid, `https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, {
+    method: 'POST',
+    body: { requests: [{ insertText: { endOfSegmentLocation: {}, text: `${stamp}  ${text}\n` } }] },
+  });
+  return { name, link: f.webViewLink || `https://docs.google.com/document/d/${f.id}` };
+}
+
 // ---------------------------------------------------------------- the AI agent
 const TOOL_DOCS = {
   calendar: `GOOGLE CALENDAR (the user's Google Calendar, not the phone's calendar):
@@ -508,7 +572,10 @@ const TOOL_DOCS = {
   drive: `GOOGLE DRIVE:
 {"action":"drive_search","q":"<name or words inside the file>","max":10}
 {"action":"drive_read","id":"<file id from drive_search>"}
-{"action":"drive_save","name":"<file name>","content":"<full text>"}   (creates a new Google Doc; use it when the user asks to save/write something to Drive)`,
+{"action":"drive_save","name":"<file name>","content":"<full text>"}   (creates a new Google Doc; use it when the user asks to save/write something to Drive)
+{"action":"sheet_add","sheet":"Zara Kharcha","columns":["Date","Item","Amount","Note"],"rows":[["2026-01-31","Chai",200,""]]}   (adds rows to a Google Sheet; Zara creates it the first time. For expenses use exactly that name and those columns, amount as a number, date from "Now")
+{"action":"sheet_read","sheet":"Zara Kharcha"}   (read rows, e.g. to total expenses; add up carefully)
+{"action":"note_add","doc":"Zara Notes","text":"..."}   (adds a note to a Google Doc; Zara creates it the first time)`,
   youtube: `YOUTUBE:
 {"action":"yt_search","q":"...","kind":"video|channel|playlist","max":6}
 {"action":"yt_video","id":"<video id>"}
@@ -548,6 +615,7 @@ const FEATURE_OF = {
   cal_list: 'calendar', cal_add: 'calendar', cal_update: 'calendar', cal_delete: 'calendar',
   tasks_list: 'tasks', task_add: 'tasks', task_done: 'tasks', task_delete: 'tasks',
   drive_search: 'drive', drive_read: 'drive', drive_save: 'drive',
+  sheet_add: 'drive', sheet_read: 'drive', note_add: 'drive',
   yt_search: 'youtube', yt_video: 'youtube', yt_comments: 'youtube', yt_mine: 'youtube', yt_playlist: 'youtube',
   tg_send_me: 'telegram', tg_read: 'telegram', tg_send: 'telegram',
 };
@@ -728,6 +796,28 @@ async function runAgent(env, uid, text, history, wanted, emit = () => {}) {
           const r = await driveSave(env, uid, a);
           emit({ t: 'step', text: 'Saved in Drive', data: { details: [details.file(r)] } });
           log += `\n[drive_save] saved ${JSON.stringify(r)}\n`;
+          break;
+        }
+
+        case 'sheet_add': {
+          emit({ t: 'step', text: 'Writing to Google Sheets...' });
+          const r = await sheetAdd(env, uid, a);
+          emit({ t: 'step', text: 'Added to "' + r.name + '"', data: { details: [{ title: r.name, sub: 'Google Sheet', url: r.link }] } });
+          log += `\n[sheet_add] added ${JSON.stringify(r)}\n`;
+          break;
+        }
+        case 'sheet_read': {
+          emit({ t: 'step', text: 'Reading your Google Sheet...' });
+          const r = await sheetRead(env, uid, a);
+          emit({ t: 'step', text: `Read ${r.rows.length} row(s)` });
+          log += `\n[sheet_read] ${JSON.stringify(r).slice(0, 12000)}\n`;
+          break;
+        }
+        case 'note_add': {
+          emit({ t: 'step', text: 'Writing your note to Google Docs...' });
+          const r = await noteAdd(env, uid, a);
+          emit({ t: 'step', text: 'Note saved in "' + r.name + '"', data: { details: [{ title: r.name, sub: 'Google Doc', url: r.link }] } });
+          log += `\n[note_add] saved ${JSON.stringify(r)}\n`;
           break;
         }
 

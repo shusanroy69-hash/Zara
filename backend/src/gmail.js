@@ -300,7 +300,7 @@ async function buildRaw(env, uid, { to, cc, subject, body, replyToId }) {
 }
 
 const EMAIL = /^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/;
-function checkRecipients(v) {
+export function checkRecipients(v) {
   const parts = String(v || '').split(/[,;]/).map((x) => x.trim()).filter(Boolean);
   if (!parts.length) throw new GErr('bad', 'No recipient email address.');
   for (const p of parts) {
@@ -309,7 +309,7 @@ function checkRecipients(v) {
   }
 }
 
-async function sendMail(env, uid, a) {
+export async function sendMail(env, uid, a) {
   checkRecipients(a.to);
   const { raw, threadId } = await buildRaw(env, uid, a);
   const r = await gfetch(env, uid, '/messages/send', { method: 'POST', body: { raw, ...(threadId ? { threadId } : {}) } });

@@ -6,6 +6,8 @@ import { handleGmail, handleGmailCallback } from './gmail.js';
 import { handleDevice } from './device.js';
 import { handleExtras } from './extras.js';
 import { handleReports, runDaily } from './reports.js';
+import { handlePush } from './push.js';
+import { handleSchedule, runSchedule } from './schedule.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -983,7 +985,8 @@ function sourcesHeader(sr) {
 export default {
   // runs every morning (see wrangler.toml): builds each user's daily report and sends it to Telegram
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runDaily(env));
+    // "30 0 * * *" = morning report, "* * * * *" = scheduled messages
+    ctx.waitUntil(event.cron === '30 0 * * *' ? runDaily(env) : runSchedule(env));
   },
 
   async fetch(request, env) {
@@ -1018,6 +1021,7 @@ export default {
         images: !!env.AI || !!env.AI_HORDE_API_KEY,
         gmail: !!(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET),
         telegram: !!env.TELEGRAM_BOT_TOKEN,
+        push: !!env.FIREBASE_SERVICE_ACCOUNT,
         stt: !!(env.GROQ_API_KEY || env.AI),
         tts: !!(env.SARVAM_API_KEY || env.MURF_API_KEY || env.ELEVENLABS_API_KEY),
         files: !!(env.GROQ_API_KEY || env.GEMINI_API_KEY || env.OPENROUTER_API_KEY || env.AI),
@@ -1044,6 +1048,12 @@ export default {
     }
 
     // ---------- Daily report ----------
+    if (request.method === 'POST' && (url.pathname.startsWith('/push/') || url.pathname.startsWith('/schedule/'))) {
+      const user = await authUser(request, env);
+      if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);
+      return url.pathname.startsWith('/push/') ? handlePush(request, env, user, url) : handleSchedule(request, env, user, url);
+    }
+
     if (url.pathname.startsWith('/reports/')) {
       const user = await authUser(request, env);
       if (!user) return json({ error: 'Your login could not be verified. Please sign in again.' }, 401);

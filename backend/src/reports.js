@@ -98,20 +98,54 @@ const hhmm = (iso) => {
   return new Date(t.getTime() + 5.5 * 3600 * 1000).toISOString().slice(11, 16);
 };
 
+const HOLIDAY_ID = /holiday@group\.v\.calendar\.google\.com|#holiday|contacts@group|weather@group/i;
+
 async function calendarSection(env, uid, day) {
   const q = new URLSearchParams({
     timeMin: `${day}T00:00:00+05:30`,
     timeMax: `${day}T23:59:59+05:30`,
     singleEvents: 'true',
     orderBy: 'startTime',
-    maxResults: '10',
+    maxResults: '15',
     timeZone: 'Asia/Kolkata',
   });
-  const j = await gapi(env, uid, 'https://www.googleapis.com/calendar/v3/calendars/primary/events?' + q);
-  const items = j?.items || [];
-  const text = items.length
-    ? items.map((e) => (e.start?.dateTime ? hhmm(e.start.dateTime) : 'All day') + '  ' + clean(e.summary || '(no title)', 80)).join('\n')
-    : 'No events today.';
+
+  // every calendar the user keeps (not only the main one), without the public holiday calendars
+  let ids = ['primary'];
+  try {
+    const cl = await gapi(env, uid, 'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader&maxResults=20');
+    const found = (cl?.items || []).filter((c) => c.selected !== false && !c.hidden && !HOLIDAY_ID.test(c.id || '')).map((c) => c.id);
+    if (found.length) ids = found.slice(0, 8);
+  } catch (_) {}
+
+  const all = [];
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const j = await gapi(env, uid, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?` + q);
+        for (const e of j?.items || []) {
+          if (e.status === 'cancelled') continue;
+          all.push(e);
+        }
+      } catch (_) {}
+    }),
+  );
+
+  const seen = new Set();
+  const rows = [];
+  for (const e of all) {
+    const key = (e.id || '') + (e.start?.dateTime || e.start?.date || '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const timed = !!e.start?.dateTime;
+    if (!timed && e.start?.date && e.end?.date && !(e.start.date <= day && day < e.end.date)) continue;
+    rows.push({
+      sort: timed ? e.start.dateTime : day + 'T00:00',
+      line: (timed ? hhmm(e.start.dateTime) : 'All day') + '  ' + clean(e.summary || '(no title)', 80),
+    });
+  }
+  rows.sort((x, y) => String(x.sort).localeCompare(String(y.sort)));
+  const text = rows.length ? rows.slice(0, 12).map((r) => r.line).join('\n') : 'No events today.';
   return { id: 'calendar', title: 'Calendar', icon: 'event', text };
 }
 
@@ -146,27 +180,131 @@ async function mailSection(env, uid) {
   return { id: 'mail', title: 'Gmail', icon: 'mail', text: lines.join('\n') };
 }
 
-// ---------------------------------------------------------------- special days (web search + summary)
-async function specialSection(env, day) {
-  if (!env.TAVILY_API_KEY) return null;
+// ---------------------------------------------------------------- special days
+// 1) Google's public holiday calendars (exact dates, trusted)
+// 2) the web, but an item is kept only if the source text itself names TODAY'S date
+//    (otherwise old news about past days sneaks in). Web-only items carry a "please verify" note.
+const HOLIDAY_CALS = [
+  'en.indian#holiday@group.v.calendar.google.com',
+  'en.hinduism#holiday@group.v.calendar.google.com',
+  'en.sikh#holiday@group.v.calendar.google.com',
+  'en.islamic#holiday@group.v.calendar.google.com',
+  'en.christian#holiday@group.v.calendar.google.com',
+];
+
+async function googleHolidays(env, uid, day) {
+  const q = new URLSearchParams({
+    timeMin: `${day}T00:00:00+05:30`,
+    timeMax: `${day}T23:59:59+05:30`,
+    singleEvents: 'true',
+    maxResults: '10',
+  });
+  const names = [];
+  await Promise.all(
+    HOLIDAY_CALS.map(async (id) => {
+      try {
+        const j = await gapi(env, uid, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?` + q);
+        for (const e of j?.items || []) {
+          const s = e.start?.date, en = e.end?.date;
+          if (s && en && !(s <= day && day < en)) continue; // must really cover today
+          const n = clean(e.summary, 80);
+          if (n && !names.some((x) => x.toLowerCase() === n.toLowerCase())) names.push(n);
+        }
+      } catch (_) {}
+    }),
+  );
+  return names;
+}
+
+const MON_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+function sameDayRegex(day) {
+  const [, m, d] = day.split('-').map(Number);
+  const full = MON_FULL[m - 1];
+  const abbr = full.slice(0, 3);
+  const dd = String(d);
+  const mm = `(?:${full}|${abbr})`;
+  const ord = '(?:st|nd|rd|th)?';
+  return new RegExp(
+    `\\b0?${dd}${ord}\\s+(?:of\\s+)?${mm}\\b|\\b${mm}\\.?\\s+0?${dd}${ord}\\b|\\b0?${dd}[\\/.-]0?${m}\\b`,
+    'i',
+  );
+}
+
+const norm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+async function webSpecials(env, day) {
+  if (!env.TAVILY_API_KEY) return [];
   const dl = longDate(day);
+  const year = day.slice(0, 4);
   const r = await fetch('https://api.tavily.com/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.TAVILY_API_KEY },
-    body: JSON.stringify({ query: `${dl} India festival holiday special day observance`, search_depth: 'basic', max_results: 5 }),
+    body: JSON.stringify({ query: `"${dl}" India festival holiday observance`, search_depth: 'basic', max_results: 6 }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!r.ok) return null;
+  if (!r.ok) return [];
   const j = await r.json();
-  const ctx = (j.results || []).map((x) => clean(x.title, 100) + ': ' + clean(x.content, 280)).join('\n');
-  if (!ctx) return null;
+  const ctx = (j.results || []).map((x) => clean(x.title, 100) + ': ' + clean(x.content, 320)).join('\n');
+  if (!ctx) return [];
+
   const out = await llmText(
     env,
-    'You write one very short note (at most 3 short lines) naming festivals, holidays or notable observances that fall exactly on the given date in India, using only the search results. If the results do not clearly show anything on that exact date, answer exactly: Nothing special today. Do not guess.',
+    'From the search results, list festivals, holidays or observances that happen on the given date in India. For each one give the exact sentence or phrase copied word for word from the results that names BOTH the event and the date. Reply with JSON only: {"items":[{"name":"...","quote":"..."}]}. If the results do not clearly show anything on that exact date, reply {"items":[]}. Never guess and never use another date.',
     `Date: ${dl}\n\nSearch results:\n${ctx}`,
-    { maxTokens: 150, timeout: 9000 },
+    { maxTokens: 300, timeout: 9000 },
   );
-  return { id: 'special', title: 'Today', icon: 'star', text: clean(out, 300).replace(/ \* /g, '\n') };
+
+  let items = [];
+  try {
+    const m = String(out).match(/\{[\s\S]*\}/);
+    items = JSON.parse(m ? m[0] : '{}').items || [];
+  } catch (_) {}
+
+  const dayRe = sameDayRegex(day);
+  const ctxN = norm(ctx);
+  const good = [];
+  for (const it of items.slice(0, 4)) {
+    const name = clean(it?.name, 80);
+    const quote = clean(it?.quote, 300);
+    if (!name || !quote) continue;
+    if (!ctxN.includes(norm(quote))) continue; // the quote must really be in the source
+    if (!dayRe.test(quote)) continue; // and must name today's date
+    const years = quote.match(/\b(20\d\d)\b/g) || [];
+    if (years.some((y) => y !== year)) continue; // a different year = old news
+    good.push(name);
+  }
+  return good;
+}
+
+async function specialSection(env, uid, day, hasCal) {
+  let trusted = [];
+  if (hasCal) {
+    try {
+      trusted = await googleHolidays(env, uid, day);
+    } catch (_) {}
+  }
+  let web = [];
+  try {
+    web = await webSpecials(env, day);
+  } catch (_) {}
+
+  // web items that Google's calendar already has are not repeated
+  const tl = trusted.map((x) => x.toLowerCase());
+  web = web.filter((w) => !tl.some((t) => t.includes(w.toLowerCase()) || w.toLowerCase().includes(t)));
+
+  const lines = [...trusted.map((x) => '• ' + x), ...web.map((x) => '• ' + x)];
+  if (!lines.length) {
+    return { id: 'special', title: 'Today', icon: 'star', text: 'No major festival or holiday found for today.', warn: !hasCal };
+  }
+  return {
+    id: 'special',
+    title: 'Today',
+    icon: 'star',
+    text: lines.join('\n'),
+    // anything that did not come from Google's calendar (or no calendar connected) needs a check
+    warn: web.length > 0 || !hasCal,
+  };
 }
 
 // ---------------------------------------------------------------- building
@@ -180,7 +318,7 @@ export async function buildReport(env, uid, city) {
 
   const jobs = [
     weatherSection(city),
-    specialSection(env, day),
+    specialSection(env, uid, day, has('calendar')),
     has('calendar') ? calendarSection(env, uid, day) : null,
     has('tasks') ? tasksSection(env, uid) : null,
     has('mail.google.com') || has('gmail') ? mailSection(env, uid) : null,
@@ -204,7 +342,7 @@ export async function buildReport(env, uid, city) {
 
 function telegramText(rep) {
   const parts = [`Good morning! Zara daily report, ${longDate(rep.day)}`];
-  for (const s of rep.sections) parts.push(`\n${s.title}\n${s.text}`);
+  for (const s of rep.sections) parts.push(`\n${s.title}\n${s.text}${s.warn ? '\n(Might be inaccurate, please verify.)' : ''}`);
   return parts.join('\n');
 }
 

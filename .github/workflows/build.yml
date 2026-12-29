@@ -94,7 +94,7 @@ jobs:
 
       - name: Add Android Permissions
         run: |
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <uses-permission android:name="android.permission.WRITE_CONTACTS"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>\n    <uses-permission android:name="android.permission.READ_CALENDAR"/>\n    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>\n    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <uses-permission android:name="android.permission.WRITE_CONTACTS"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>\n    <uses-permission android:name="android.permission.READ_CALENDAR"/>\n    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>\n    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>\n    <application|' android/app/src/main/AndroidManifest.xml
 
       - name: Add ProGuard Rules (phone calendar plugin)
         shell: bash
@@ -333,6 +333,14 @@ jobs:
 
               override fun onCreate(savedInstanceState: android.os.Bundle?) {
                   super.onCreate(savedInstanceState)
+                  // Android 13+: the system's own "Allow notifications?" popup, asked at app start
+                  try {
+                      if (Build.VERSION.SDK_INT >= 33 &&
+                          checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                          requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 4021)
+                      }
+                  } catch (e: Exception) {
+                  }
                   try {
                       val f = IntentFilter(installAction)
                       if (Build.VERSION.SDK_INT >= 33) {
@@ -607,7 +615,11 @@ jobs:
         env:
           ZARA_STORE_PASS: ${{ secrets.ZARA_STORE_PASS }}
           ZARA_KEY_ALIAS: ${{ secrets.ZARA_KEY_ALIAS }}
-        run: flutter build apk --release --build-number=${{ github.run_number }} --dart-define=BUILD_NUMBER=${{ github.run_number }}
+        run: |
+          BASE=$(tr -d ' \r\n' < version.txt 2>/dev/null || true)
+          VER="${BASE:-1.0}.${{ github.run_number }}"
+          echo "ZARA_VERSION=$VER" >> "$GITHUB_ENV"
+          flutter build apk --release --build-name="$VER" --build-number=${{ github.run_number }} --dart-define=BUILD_NUMBER=${{ github.run_number }} --dart-define=APP_VERSION="$VER"
 
       - name: Publish APK to GitHub Releases (the app checks this for updates)
         env:
@@ -617,7 +629,7 @@ jobs:
           gh release create "build-${{ github.run_number }}" zara-release.apk \
             --latest \
             --target "${{ github.sha }}" \
-            --title "Zara APK build ${{ github.run_number }}" \
+            --title "Zara v$ZARA_VERSION (build ${{ github.run_number }})" \
             --notes "APK built from commit ${{ github.sha }}"
 
       - name: Upload APK Artifact

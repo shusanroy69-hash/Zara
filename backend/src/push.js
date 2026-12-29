@@ -29,7 +29,7 @@ let cached = null; // { token, exp, project }
 
 async function fcmAuth(env) {
   if (cached && cached.exp > Date.now()) return cached;
-  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT.replace(/[\u0000-\u001f]/g, ''));
   const now = Math.floor(Date.now() / 1000);
   const head = b64url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
   const claim = b64url(

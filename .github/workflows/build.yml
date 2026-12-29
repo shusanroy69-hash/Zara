@@ -576,7 +576,7 @@ jobs:
               print("::warning::No GOOGLE_SERVICES_JSON secret - push notifications are off in this build")
               raise SystemExit(0)
           try:
-              j = json.loads(raw)
+              j = json.loads("".join(c for c in raw if c >= " "))
               info = j["project_info"]
               client = next(c for c in j["client"] if c["client_info"]["android_client_info"]["package_name"] == "com.example.my_agent")
               values = {
@@ -679,13 +679,16 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           python3 - <<'PY'
-          import base64, json, os, subprocess, tempfile, time
+          import base64, json, os, re, subprocess, tempfile, textwrap, time
           import urllib.parse, urllib.request
           raw = os.environ.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
           if not raw:
               print("::warning::No FIREBASE_SERVICE_ACCOUNT secret - no update notification sent")
               raise SystemExit(0)
-          sa = json.loads(raw)
+          # pasting on a phone can break long lines: drop those breaks, then rebuild the key
+          sa = json.loads(re.sub(r"[\x00-\x1f]", "", raw))
+          body = re.sub(r"-----[^-]+-----|\s", "", sa["private_key"])
+          pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(textwrap.wrap(body, 64)) + "\n-----END PRIVATE KEY-----\n"
 
           def b64(data):
               return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
@@ -699,7 +702,7 @@ jobs:
               "exp": now + 600,
           }).encode())
           with tempfile.NamedTemporaryFile("w", delete=False) as f:
-              f.write(sa["private_key"])
+              f.write(pem)
               key = f.name
           try:
               sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=unsigned.encode(), capture_output=True, check=True).stdout

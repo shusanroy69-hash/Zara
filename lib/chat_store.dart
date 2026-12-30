@@ -116,6 +116,7 @@ class ChatStore {
 
   static Future<List<Chat>> loadAll() async {
     final p = await SharedPreferences.getInstance();
+    await p.reload(); // the assistant panel saves chats too
     final raw = p.getString(_key);
     if (raw == null) return [];
     try {

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'glass_ui.dart';
 import 'main.dart' show ChatScreen, SettingsScreen;
 import 'reports_screen.dart';
+import 'zara_plus.dart';
 
 // ======================================================================
 //  HOME: three tabs on a floating bar at the bottom
@@ -19,6 +20,25 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _tab = 1;
   final Set<int> _seen = {1};
+
+  // Opened as digital assistant: show the chat tab.
+  void _onAssist() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    if (_tab != 1) _go(1);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    ZaraPlus.assist.addListener(_onAssist);
+  }
+
+  @override
+  void dispose() {
+    ZaraPlus.assist.removeListener(_onAssist);
+    super.dispose();
+  }
 
   void _go(int i) {
     FocusManager.instance.primaryFocus?.unfocus();

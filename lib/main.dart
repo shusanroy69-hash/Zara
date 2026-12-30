@@ -43,6 +43,9 @@ import 'voice_input.dart';
 import 'notif_service.dart';
 import 'home_shell.dart';
 import 'update_check.dart';
+import 'zara_plus.dart';
+import 'zara_player.dart';
+import 'assistant_panel.dart';
 import 'media_control.dart';
 import 'md_view.dart' show LinkText;
 import 'phone_actions.dart';
@@ -85,18 +88,7 @@ Future<void> main() async {
   runApp(MyApp(authReady: authReady, authError: authError));
 }
 
-class MyApp extends StatelessWidget {
-  final bool authReady;
-  final String authError;
-  const MyApp({super.key, required this.authReady, required this.authError});
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-        valueListenable: darkMode,
-        builder: (_, dark, __) => MaterialApp(
-          title: 'Zara',
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(
+ThemeData zaraTheme(bool dark) => ThemeData(
             useMaterial3: true,
             brightness: dark ? Brightness.dark : Brightness.light,
             colorScheme: ColorScheme.fromSeed(
@@ -116,7 +108,49 @@ class MyApp extends StatelessWidget {
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
             ),
-          ),
+          );
+
+// Started by PanelActivity (the digital assistant): only the small panel, over the home screen.
+@pragma('vm:entry-point')
+Future<void> panelMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  darkMode.value = true;
+  var ready = false;
+  try {
+    await Supabase.initialize(url: supabaseUrl, anonKey: supabasePublishableKey);
+    ready = true;
+  } catch (_) {}
+  runApp(MaterialApp(
+    title: 'Zara',
+    debugShowCheckedModeBanner: false,
+    color: Colors.transparent,
+    theme: zaraTheme(true),
+    builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+      child: child ?? const SizedBox.shrink(),
+    ),
+    home: ready ? const ChatScreen(panel: true) : const SizedBox.shrink(),
+  ));
+}
+
+class MyApp extends StatelessWidget {
+  final bool authReady;
+  final String authError;
+  const MyApp({super.key, required this.authReady, required this.authError});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: darkMode,
+        builder: (_, dark, __) => MaterialApp(
+          title: 'Zara',
+          debugShowCheckedModeBanner: false,
+          theme: zaraTheme(dark),
           builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
             value: SystemUiOverlayStyle(
               statusBarColor: Colors.transparent,
@@ -405,7 +439,8 @@ const _langs = [
 ];
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  final bool panel; // true = the digital assistant panel
+  const ChatScreen({super.key, this.panel = false});
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -468,8 +503,12 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        UpdateCheck.run(context);
-        PushService.start(context);
+        if (!widget.panel) {
+          UpdateCheck.run(context);
+          PushService.start(context);
+        }
+        ZaraPlus.assist.addListener(_onAssist);
+        ZaraPlus.init();
       }
     });
 
@@ -513,6 +552,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _liveTimer?.cancel();
     _voice.dispose();
     _speech.stop();
+    ZaraPlus.assist.removeListener(_onAssist);
+    _talkTimer?.cancel();
     _tts.stop();
     NaturalTts.instance.stop();
     super.dispose();
@@ -756,6 +797,171 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     if (n.isNotEmpty) n = n[0].toUpperCase() + n.substring(1);
     if (mounted && n != _nick) setState(() => _nick = n);
+  }
+
+  // Opened as the phone's digital assistant: start listening right away.
+  void _onAssist() {
+    Future.delayed(const Duration(milliseconds: 600), () {
+      if (mounted && !_listening && !_talking && Supabase.instance.client.auth.currentUser != null) {
+        _startTalk(live: false);
+      }
+    });
+  }
+
+  // ---------- panel: hands-free talking ----------
+  // One turn (mic) or again and again (Live): listen, stop when you pause, do it, and in Live speak the answer.
+  Timer? _talkTimer;
+  bool _talking = false;
+  bool _liveMode = false;
+  bool _talkBusy = false;
+  bool _heard = false;
+  int _quiet = 0;
+  int _ticks = 0;
+
+  Future<void> _startTalk({required bool live}) async {
+    if (_talking || _loading || _preparing || _micWaiting) return;
+    _talking = true;
+    _talkBusy = true;
+    setState(() => _liveMode = live);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await _listen();
+    _talkBusy = false;
+    if (!_listening) {
+      await _endTalk();
+      return;
+    }
+    _talkTimer?.cancel();
+    _talkTimer = Timer.periodic(const Duration(milliseconds: 300), (_) => _talkTick());
+  }
+
+  Future<void> _listen() async {
+    _heard = false;
+    _quiet = 0;
+    _ticks = 0;
+    _ctrl.clear();
+    if (!_listening) await _toggleMic();
+  }
+
+  Future<void> _talkTick() async {
+    if (!mounted || !_talking || _talkBusy) return;
+    // the microphone must not listen to a playing song
+    final phoneSong = ZPlayer.instance.state.value;
+    if (MusicController.instance.playing || (phoneSong.kind == 'music' && phoneSong.playing)) {
+      await _endTalk();
+      return;
+    }
+    if (_speaking != null || _loading || _micWaiting) return;
+    if (!_listening) {
+      _talkBusy = true;
+      await _listen();
+      _talkBusy = false;
+      if (!_listening) await _endTalk();
+      return;
+    }
+    _ticks++;
+    if (_voice.wave.value.last > 0.3) {
+      _heard = true;
+      _quiet = 0;
+    } else if (_heard) {
+      _quiet++;
+    }
+    if (_heard && (_quiet >= 6 || _ticks >= 100)) {
+      await _talkTurn();
+    } else if (!_heard && _ticks >= 34) {
+      await _endTalk();
+    }
+  }
+
+  Future<void> _talkTurn() async {
+    if (_talkBusy) return;
+    _talkBusy = true;
+    await _stopMic();
+    if (mounted && _talking && _ctrl.text.trim().isNotEmpty) {
+      final before = _chat.msgs.length;
+      await _send();
+      if (mounted && _talking && _liveMode && _chat.msgs.length > before) {
+        final last = _chat.msgs.last;
+        if (!last.mine && !last.isError && last.text.trim().isNotEmpty) {
+          _togglePlay(last);
+          for (var i = 0; i < 40 && !identical(_speaking, last); i++) {
+            await Future.delayed(const Duration(milliseconds: 50));
+          }
+        }
+      }
+    }
+    _talkBusy = false;
+    if (!_liveMode) await _endTalk();
+  }
+
+  Future<void> _endTalk() async {
+    _talkTimer?.cancel();
+    _talking = false;
+    _talkBusy = false;
+    if (_listening) {
+      _micIgnore = true;
+      await _stopMic();
+    }
+    if (mounted) setState(() => _liveMode = false);
+  }
+
+  Future<void> _closePanel() async {
+    await _endTalk();
+    await _stopSpeaking();
+    await SystemNavigator.pop();
+  }
+
+  Widget _panel() {
+    final typing = _loading && _bot == null;
+    final msgs = _chat.msgs;
+    return ListenableBuilder(
+      listenable: MusicController.instance,
+      builder: (context, _) => AssistantPanel(
+        messages: msgs.isEmpty && !_loading
+            ? null
+            : ListView.builder(
+                controller: _scroll,
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                itemCount: msgs.length + (typing ? 1 : 0),
+                itemBuilder: (_, i) => i == msgs.length
+                    ? const Padding(padding: EdgeInsets.all(10), child: TypingDots())
+                    : RepaintBoundary(child: _item(msgs[i])),
+              ),
+        players: const [MusicBar(), LocalMusicBar()],
+        controller: _ctrl,
+        wave: _voice.wave,
+        signedIn: Supabase.instance.client.auth.currentUser != null,
+        listening: _listening,
+        writing: _micWaiting,
+        thinking: _loading || _preparing,
+        speaking: _speaking != null,
+        live: _liveMode,
+        onSend: () async {
+          if (_talking) await _endTalk();
+          await _send();
+        },
+        onMic: () {
+          if (_talking && _listening) {
+            _heard = true;
+            _talkTurn();
+          } else {
+            _endTalk().then((_) => _stopSpeaking()).then((_) => _startTalk(live: false));
+          }
+        },
+        onLive: () {
+          if (_liveMode) {
+            _endTalk().then((_) => _stopSpeaking());
+          } else {
+            _endTalk().then((_) => _stopSpeaking()).then((_) => _startTalk(live: true));
+          }
+        },
+        onClose: _closePanel,
+        onOpenApp: () async {
+          await ZaraPlus.openApp();
+          await _closePanel();
+        },
+      ),
+    );
   }
 
   Future<void> _initSpeech() async {
@@ -1279,6 +1485,31 @@ class _ChatScreenState extends State<ChatScreen> {
       chat.updated = DateTime.now().millisecondsSinceEpoch;
       await ChatStore.save(chat);
       return;
+    }
+
+    // Zara Plus: timers, song list, mail alerts, volume, brightness, settings, contacts
+    if (_pending.isEmpty && peek.isNotEmpty) {
+      final done = await ZaraPlus.handle(context, peek);
+      if (!mounted) return;
+      if (done != null) {
+        if (done.isEmpty) {
+          _ctrl.clear();
+          return;
+        }
+        final chat = _chat;
+        if (chat.title == kNewChatTitle) chat.title = _makeChatTitle(peek);
+        setState(() {
+          chat.msgs.add(Msg(peek, true));
+          chat.msgs.add(Msg(done, false, info: 'Zara Plus'));
+          _ctrl.clear();
+          _loading = false;
+          _activity = '';
+        });
+        _scrollDown();
+        chat.updated = DateTime.now().millisecondsSinceEpoch;
+        await ChatStore.save(chat);
+        return;
+      }
     }
 
     // "Play the songs on my phone"
@@ -3853,6 +4084,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.panel) return _panel();
     final dark = isDark(context);
     final typing = _loading && _bot == null;
     final msgs = _chat.msgs;

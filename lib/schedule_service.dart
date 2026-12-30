@@ -44,6 +44,8 @@ class ScheduleService {
     return map;
   }
 
+  static Future<Map<String, dynamic>> api(String path, Map<String, dynamic> body) => _post(path, body);
+
   // null = this is not a scheduling request. Throws if the server could not be asked.
   static Future<Map<String, dynamic>?> parse(String text) async {
     final j = await _post('/schedule/parse', {'text': text});

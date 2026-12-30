@@ -35,6 +35,7 @@ import 'device_service.dart';
 import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
+import 'memory_service.dart';
 import 'music_player.dart';
 import 'tts_service.dart';
 import 'voice_input.dart';
@@ -1252,6 +1253,31 @@ class _ChatScreenState extends State<ChatScreen> {
         );
         return;
       }
+    }
+
+    // "Remember that ..." / "show what you remember"
+    if (_pending.isEmpty && peek.isNotEmpty && MemoryService.wantsList(peek)) {
+      _ctrl.clear();
+      await MemoryService.showList(context);
+      return;
+    }
+    final fact = _pending.isEmpty ? MemoryService.factIn(peek) : null;
+    if (fact != null) {
+      final answer = await MemoryService.add(fact);
+      if (!mounted) return;
+      final chat = _chat;
+      if (chat.title == kNewChatTitle) chat.title = _makeChatTitle(peek);
+      setState(() {
+        chat.msgs.add(Msg(peek, true));
+        chat.msgs.add(Msg(answer, false, info: 'Memory'));
+        _ctrl.clear();
+        _loading = false;
+        _activity = '';
+      });
+      _scrollDown();
+      chat.updated = DateTime.now().millisecondsSinceEpoch;
+      await ChatStore.save(chat);
+      return;
     }
 
     // "Send this tomorrow at 9" / "show scheduled messages"
@@ -3032,10 +3058,12 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     // Saved preferences of the signed-in user, so Zara can talk in the way they like.
-    final profile = await ProfileService.promptMap();
+    final saved = await ProfileService.promptMap();
+    final memories = await MemoryService.all();
+    final profile = <String, dynamic>{...?saved, if (memories.isNotEmpty) 'memories': memories};
 
     final body = jsonEncode({
-      if (profile != null) 'profile': profile,
+      if (profile.isNotEmpty) 'profile': profile,
       'messages': [
         for (final m in recent)
           {

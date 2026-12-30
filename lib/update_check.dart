@@ -104,7 +104,7 @@ class UpdateCheck {
           content: Text(
             'Current version: $kVersionLabel\nNew version: ${rel.label}\n\n'
             'A newer version of Zara is ready. Tap "Update now": Zara downloads it here '
-            'and then asks Android to install it over the old app.',
+            'and opens Android\'s installer. Tap "Update" there once.',
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),

@@ -324,6 +324,41 @@ jobs:
                   }
               }
 
+              private var songsResult: MethodChannel.Result? = null
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode != 4022) return
+                  val result = songsResult ?: return
+                  songsResult = null
+                  if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      sendSongs(result)
+                  } else {
+                      result.success(null)
+                  }
+              }
+
+              private fun sendSongs(result: MethodChannel.Result) {
+                  Thread {
+                      val out = ArrayList<Map<String, String>>()
+                      try {
+                          val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                          val cols = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST)
+                          contentResolver.query(base, cols, "is_music != 0 AND duration > 30000", null, "title COLLATE NOCASE")?.use { c ->
+                              while (c.moveToNext() && out.size < 2000) {
+                                  val artist = c.getString(2) ?: ""
+                                  out.add(mapOf(
+                                      "uri" to (base.toString() + "/" + c.getLong(0)),
+                                      "title" to (c.getString(1) ?: "Song"),
+                                      "artist" to (if (artist == "<unknown>") "" else artist)))
+                              }
+                          }
+                      } catch (e: Exception) {
+                      }
+                      runOnUiThread { result.success(out) }
+                  }.start()
+              }
+
               override fun onWindowFocusChanged(hasFocus: Boolean) {
                   super.onWindowFocusChanged(hasFocus)
                   if (hasFocus) hideNavBar()
@@ -349,6 +384,56 @@ jobs:
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
+                  val player = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zara/player")
+                  ZaraPlayerService.listener = { name, data -> runOnUiThread { player.invokeMethod(name, data) } }
+                  player.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "load" -> {
+                              ZaraPlayerService.setQueue(
+                                  call.argument<List<Map<String, String>>>("items") ?: emptyList(),
+                                  call.argument<Int>("index") ?: 0,
+                                  call.argument<String>("kind") ?: "music",
+                                  call.argument<Boolean>("more") == true)
+                              try {
+                                  val i = Intent(this, ZaraPlayerService::class.java).setAction("load")
+                                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.success(false)
+                              }
+                          }
+                          "append" -> {
+                              ZaraPlayerService.append(
+                                  call.argument<List<Map<String, String>>>("items") ?: emptyList(),
+                                  call.argument<Boolean>("more") == true)
+                              result.success(true)
+                          }
+                          "control" -> {
+                              ZaraPlayerService.instance?.control(
+                                  call.argument<String>("action") ?: "",
+                                  call.argument<Int>("value") ?: 0)
+                              result.success(true)
+                          }
+                          "stop" -> {
+                              ZaraPlayerService.stopKind(call.argument<String>("kind") ?: "")
+                              result.success(true)
+                          }
+                          "state" -> result.success(ZaraPlayerService.snapshot())
+                          "songs" -> {
+                              val perm = if (Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_AUDIO"
+                                  else "android.permission.READ_EXTERNAL_STORAGE"
+                              if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                  sendSongs(result)
+                              } else if (songsResult == null) {
+                                  songsResult = result
+                                  requestPermissions(arrayOf(perm), 4022)
+                              } else {
+                                  result.success(null)
+                              }
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zara/media").setMethodCallHandler { call, result ->
                       when (call.method) {
                           "key" -> {
@@ -530,6 +615,423 @@ jobs:
               mt = mt.replace("</application>", svc, 1)
               open(mf, "w").write(mt)
               print("Notification reader service added:", cls)
+          PY
+
+      - name: Add Zara Player (background voice and phone songs)
+        run: |
+          python3 - <<'PY'
+          import glob, os, textwrap
+          main = glob.glob("android/app/src/main/**/MainActivity.kt", recursive=True)[0]
+          pkg = "com.example.my_agent"
+          for line in open(main):
+              if line.startswith("package "):
+                  pkg = line.split()[1]
+                  break
+          code = """
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.content.pm.ServiceInfo
+          import android.media.AudioAttributes
+          import android.media.AudioFocusRequest
+          import android.media.AudioManager
+          import android.media.MediaMetadata
+          import android.media.MediaPlayer
+          import android.media.session.MediaSession
+          import android.media.session.PlaybackState
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.PowerManager
+
+          class ZaraPlayerService : Service() {
+              companion object {
+                  val items = ArrayList<Map<String, String>>()
+                  var index = 0
+                  var kind = ""
+                  var more = false
+                  var instance: ZaraPlayerService? = null
+                  var listener: ((String, Any?) -> Unit)? = null
+                  private val main = Handler(Looper.getMainLooper())
+
+                  fun emit(name: String, data: Any?) {
+                      main.post {
+                          try { listener?.invoke(name, data) } catch (e: Exception) { }
+                      }
+                  }
+
+                  fun setQueue(list: List<Map<String, String>>, start: Int, newKind: String, hasMore: Boolean) {
+                      if (items.isNotEmpty() && kind != newKind) emit("stopped", kind)
+                      items.clear()
+                      items.addAll(list)
+                      index = start
+                      kind = newKind
+                      more = hasMore
+                  }
+
+                  fun append(list: List<Map<String, String>>, hasMore: Boolean) {
+                      if (kind != "tts") return
+                      items.addAll(list)
+                      more = hasMore
+                      instance?.onAppended()
+                  }
+
+                  fun stopKind(k: String) {
+                      if (k.isNotEmpty() && k != kind) return
+                      items.clear()
+                      more = false
+                      instance?.shutDown()
+                  }
+
+                  fun snapshot(): Map<String, Any> {
+                      val s = instance
+                      val active = s != null && items.isNotEmpty()
+                      return mapOf(
+                          "active" to active,
+                          "playing" to (s?.wantPlay == true),
+                          "kind" to kind,
+                          "index" to index,
+                          "title" to (items.getOrNull(index)?.get("title") ?: ""),
+                          "pos" to (s?.position() ?: 0),
+                          "dur" to (s?.duration() ?: 0))
+                  }
+              }
+
+              private var player: MediaPlayer? = null
+              private var session: MediaSession? = null
+              private var prepared = false
+              private var waiting = false
+              private var resumeOnFocus = false
+              var wantPlay = false
+              private var focus: AudioFocusRequest? = null
+              private val handler = Handler(Looper.getMainLooper())
+              private val giveUp = Runnable { finishQueue() }
+
+              private val noisy = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context, intent: Intent) {
+                      pause()
+                  }
+              }
+
+              private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+                  if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                      resumeOnFocus = false
+                      pause()
+                  } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                      val was = wantPlay
+                      pause()
+                      resumeOnFocus = was
+                  } else if (change == AudioManager.AUDIOFOCUS_GAIN && resumeOnFocus) {
+                      resumeOnFocus = false
+                      play()
+                  }
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  instance = this
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val nm = getSystemService(NotificationManager::class.java)
+                      nm.createNotificationChannel(NotificationChannel("zara_player", "Zara player", NotificationManager.IMPORTANCE_LOW))
+                  }
+                  val s = MediaSession(this, "ZaraPlayer")
+                  s.setCallback(object : MediaSession.Callback() {
+                      override fun onPlay() { play() }
+                      override fun onPause() { pause() }
+                      override fun onSkipToNext() { skip(1) }
+                      override fun onSkipToPrevious() { skip(-1) }
+                      override fun onSeekTo(pos: Long) { control("seek", pos.toInt()) }
+                      override fun onStop() { userStop() }
+                      override fun onCustomAction(action: String, extras: android.os.Bundle?) {
+                          if (action == "stop") userStop()
+                      }
+                  })
+                  s.isActive = true
+                  session = s
+                  val f = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                  if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, f, Context.RECEIVER_NOT_EXPORTED)
+                  else registerReceiver(noisy, f)
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val action = intent?.action ?: ""
+                  if (action == "load") {
+                      goForeground()
+                      if (items.isEmpty()) {
+                          shutDown()
+                      } else {
+                          requestFocus()
+                          wantPlay = true
+                          open()
+                      }
+                  } else if (action == "stop") {
+                      userStop()
+                  } else if (action.isNotEmpty()) {
+                      control(action, 0)
+                  }
+                  return START_NOT_STICKY
+              }
+
+              override fun onTaskRemoved(rootIntent: Intent?) {
+                  userStop()
+                  super.onTaskRemoved(rootIntent)
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacks(giveUp)
+                  release()
+                  try { unregisterReceiver(noisy) } catch (e: Exception) { }
+                  abandonFocus()
+                  session?.release()
+                  session = null
+                  if (instance === this) instance = null
+                  emit("state", mapOf("active" to false))
+                  super.onDestroy()
+              }
+
+              fun shutDown() {
+                  wantPlay = false
+                  release()
+                  if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
+                  stopSelf()
+                  emit("state", mapOf("active" to false))
+              }
+
+              private fun userStop() {
+                  val k = kind
+                  items.clear()
+                  more = false
+                  emit("stopped", k)
+                  shutDown()
+              }
+
+              private fun finishQueue() {
+                  val k = kind
+                  items.clear()
+                  more = false
+                  emit("done", k)
+                  shutDown()
+              }
+
+              private fun release() {
+                  prepared = false
+                  try { player?.release() } catch (e: Exception) { }
+                  player = null
+              }
+
+              private fun open() {
+                  handler.removeCallbacks(giveUp)
+                  waiting = false
+                  release()
+                  val item = items.getOrNull(index) ?: return finishQueue()
+                  val uri = item["uri"] ?: ""
+                  val p = MediaPlayer()
+                  player = p
+                  try {
+                      p.setAudioAttributes(AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_MEDIA)
+                          .setContentType(if (kind == "tts") AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC)
+                          .build())
+                      p.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+                      if (uri.startsWith("content:")) p.setDataSource(applicationContext, Uri.parse(uri))
+                      else p.setDataSource(uri)
+                      p.setOnPreparedListener {
+                          prepared = true
+                          if (wantPlay) it.start()
+                          update()
+                      }
+                      p.setOnCompletionListener { advance() }
+                      p.setOnErrorListener { _, _, _ ->
+                          handler.post { advance() }
+                          true
+                      }
+                      p.prepareAsync()
+                  } catch (e: Exception) {
+                      handler.post { advance() }
+                  }
+                  update()
+              }
+
+              private fun advance() {
+                  if (items.isEmpty()) return
+                  if (index + 1 < items.size) {
+                      index++
+                      open()
+                  } else if (more) {
+                      // the next piece of the voice is still downloading
+                      release()
+                      waiting = true
+                      handler.postDelayed(giveUp, 60000)
+                      update()
+                  } else {
+                      finishQueue()
+                  }
+              }
+
+              fun onAppended() {
+                  if (!waiting) return
+                  if (index + 1 < items.size) {
+                      index++
+                      open()
+                  } else if (!more) {
+                      finishQueue()
+                  }
+              }
+
+              private fun play() {
+                  requestFocus()
+                  wantPlay = true
+                  if (prepared) try { player?.start() } catch (e: Exception) { }
+                  update()
+              }
+
+              private fun pause() {
+                  wantPlay = false
+                  if (prepared) try { player?.pause() } catch (e: Exception) { }
+                  update()
+              }
+
+              private fun skip(step: Int) {
+                  if (items.isEmpty()) return
+                  if (step < 0 && (position() > 4000 || index == 0)) {
+                      control("seek", 0)
+                      return
+                  }
+                  if (index + step >= items.size) return
+                  index += step
+                  wantPlay = true
+                  open()
+              }
+
+              fun control(action: String, value: Int) {
+                  when (action) {
+                      "play" -> play()
+                      "pause" -> pause()
+                      "toggle" -> if (wantPlay) pause() else play()
+                      "next" -> skip(1)
+                      "prev" -> skip(-1)
+                      "seek" -> {
+                          if (prepared) try { player?.seekTo(value) } catch (e: Exception) { }
+                          update()
+                      }
+                  }
+              }
+
+              fun position(): Int {
+                  return try { if (prepared) player?.currentPosition ?: 0 else 0 } catch (e: Exception) { 0 }
+              }
+
+              fun duration(): Int {
+                  return try { if (prepared) player?.duration ?: 0 else 0 } catch (e: Exception) { 0 }
+              }
+
+              private fun requestFocus() {
+                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val r = focus ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                          .setOnAudioFocusChangeListener(focusListener)
+                          .build()
+                      focus = r
+                      am.requestAudioFocus(r)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+                  }
+              }
+
+              private fun abandonFocus() {
+                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      focus?.let { am.abandonAudioFocusRequest(it) }
+                  } else {
+                      @Suppress("DEPRECATION")
+                      am.abandonAudioFocus(focusListener)
+                  }
+              }
+
+              private fun pending(action: String, code: Int): PendingIntent {
+                  val i = Intent(this, ZaraPlayerService::class.java).setAction(action)
+                  return PendingIntent.getService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+              }
+
+              @Suppress("DEPRECATION")
+              private fun build(): Notification {
+                  val title = items.getOrNull(index)?.get("title") ?: "Zara"
+                  val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "zara_player") else Notification.Builder(this)
+                  b.setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentTitle(title)
+                      .setContentText("Zara")
+                      .setOnlyAlertOnce(true)
+                      .setOngoing(wantPlay)
+                      .setVisibility(Notification.VISIBILITY_PUBLIC)
+                  val open = packageManager.getLaunchIntentForPackage(packageName)
+                  if (open != null) b.setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
+                  b.addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Previous", pending("prev", 1)).build())
+                  b.addAction(Notification.Action.Builder(
+                      if (wantPlay) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                      if (wantPlay) "Pause" else "Play", pending("toggle", 2)).build())
+                  b.addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Next", pending("next", 3)).build())
+                  b.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop", pending("stop", 4)).build())
+                  val style = Notification.MediaStyle().setShowActionsInCompactView(1, 3)
+                  session?.let { style.setMediaSession(it.sessionToken) }
+                  b.setStyle(style)
+                  return b.build()
+              }
+
+              private fun goForeground() {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(7, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                  } else {
+                      startForeground(7, build())
+                  }
+              }
+
+              private fun update() {
+                  if (items.isEmpty()) return
+                  val title = items.getOrNull(index)?.get("title") ?: "Zara"
+                  session?.setMetadata(MediaMetadata.Builder()
+                      .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                      .putString(MediaMetadata.METADATA_KEY_ARTIST, "Zara")
+                      .putLong(MediaMetadata.METADATA_KEY_DURATION, duration().toLong())
+                      .build())
+                  val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                      PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                      PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_STOP
+                  session?.setPlaybackState(PlaybackState.Builder()
+                      .setActions(actions)
+                      .addCustomAction("stop", "Stop", android.R.drawable.ic_menu_close_clear_cancel)
+                      .setState(if (wantPlay) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                          position().toLong(), if (wantPlay) 1f else 0f)
+                      .build())
+                  getSystemService(NotificationManager::class.java).notify(7, build())
+                  emit("state", snapshot())
+              }
+          }
+          """
+          path = os.path.join(os.path.dirname(main), "ZaraPlayerService.kt")
+          open(path, "w").write("package " + pkg + "\n" + textwrap.dedent(code))
+
+          mf = "android/app/src/main/AndroidManifest.xml"
+          mt = open(mf).read()
+          if "ZaraPlayerService" not in mt:
+              perms = "".join('<uses-permission android:name="android.permission.%s"/>\n    ' % p for p in
+                  ("FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "WAKE_LOCK", "READ_MEDIA_AUDIO"))
+              mt = mt.replace("<application", perms + "<application", 1)
+              svc = ('<service android:name="' + pkg + '.ZaraPlayerService" android:exported="false" '
+                     'android:foregroundServiceType="mediaPlayback"/>\n    </application>')
+              mt = mt.replace("</application>", svc, 1)
+              open(mf, "w").write(mt)
+          print("Zara player added")
           PY
 
       - name: Add Firebase (push notifications)

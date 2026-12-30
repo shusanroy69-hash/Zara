@@ -281,7 +281,7 @@ jobs:
           import io.flutter.plugin.common.MethodChannel
           import java.io.File
 
-          class MainActivity : FlutterActivity() {
+          open class MainActivity : FlutterActivity() {
               private fun go(i: Intent): Boolean {
                   return try {
                       i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -294,7 +294,7 @@ jobs:
 
               // Hide the bottom navigation bar. A swipe up from the bottom shows it for a few seconds,
               // then Android hides it again by itself. The top status bar is left alone.
-              private fun hideNavBar() {
+              protected open fun hideNavBar() {
                   try {
                       if (Build.VERSION.SDK_INT >= 30) {
                           val c = window.insetsController
@@ -314,6 +314,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: android.os.Bundle?) {
                   super.onCreate(savedInstanceState)
+                  if (savedInstanceState == null && intent?.action == Intent.ACTION_ASSIST) assistPending = true
                   // Android 13+: the system's own "Allow notifications?" popup, asked at app start
                   try {
                       if (Build.VERSION.SDK_INT >= 33 &&
@@ -321,6 +322,19 @@ jobs:
                           requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 4021)
                       }
                   } catch (e: Exception) {
+                  }
+              }
+
+              private var plusChannel: MethodChannel? = null
+              private var assistPending = false
+              private var playerListener: ((String, Any?) -> Unit)? = null
+
+              // opened as the phone's digital assistant (Home button held)
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  if (intent.action == Intent.ACTION_ASSIST) {
+                      assistPending = true
+                      plusChannel?.invokeMethod("assist", null)
                   }
               }
 
@@ -367,6 +381,8 @@ jobs:
               override fun onResume() {
                   super.onResume()
                   hideNavBar()
+                  // the app and the assistant panel share one player: the visible one gets its news
+                  if (playerListener != null) ZaraPlayerService.listener = playerListener
               }
 
               // Opens Android's own installer, which shows the "Updating" screen and the result.
@@ -384,8 +400,84 @@ jobs:
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
+                  val plus = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zara/plus")
+                  plusChannel = plus
+                  plus.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "takeAssist" -> {
+                              result.success(assistPending)
+                              assistPending = false
+                          }
+                          "torch" -> {
+                              try {
+                                  val cm = getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                                  val id = cm.cameraIdList.first {
+                                      cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                                  }
+                                  cm.setTorchMode(id, call.argument<Boolean>("on") == true)
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.success(false)
+                              }
+                          }
+                          "page" -> {
+                              val action = call.argument<String>("action") ?: Settings.ACTION_SETTINGS
+                              result.success(go(Intent(action)) || go(Intent(Settings.ACTION_SETTINGS)))
+                          }
+                          "openMain" -> result.success(go(Intent(this, MainActivity::class.java)))
+                          "closePanel" -> {
+                              if (this is PanelActivity) {
+                                  result.success(true)
+                                  finish()
+                              } else {
+                                  result.success(false)
+                              }
+                          }
+                          "volume" -> {
+                              try {
+                                  val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                                  val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                  val level = ((call.argument<Int>("percent") ?: 0) * max + 50) / 100
+                                  am.setStreamVolume(AudioManager.STREAM_MUSIC, level, AudioManager.FLAG_SHOW_UI)
+                                  result.success("ok")
+                              } catch (e: Exception) {
+                                  result.success("error")
+                              }
+                          }
+                          "brightness" -> {
+                              if (!Settings.System.canWrite(this)) {
+                                  go(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + packageName)))
+                                  result.success("permission")
+                              } else {
+                                  try {
+                                      val level = maxOf(1, (call.argument<Int>("percent") ?: 0) * 255 / 100)
+                                      Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                                      Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, level)
+                                      result.success("ok")
+                                  } catch (e: Exception) {
+                                      result.success("error")
+                                  }
+                              }
+                          }
+                          "panel" -> {
+                              val what = call.argument<String>("what") ?: ""
+                              val i = if (what == "bluetooth") Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                                  else if (Build.VERSION.SDK_INT >= 29) Intent(if (what == "wifi") Settings.Panel.ACTION_WIFI else Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                                  else Intent(if (what == "wifi") Settings.ACTION_WIFI_SETTINGS else Settings.ACTION_WIRELESS_SETTINGS)
+                              // the small panel must open without NEW_TASK
+                              try {
+                                  startActivity(i)
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.success(false)
+                              }
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
                   val player = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zara/player")
-                  ZaraPlayerService.listener = { name, data -> runOnUiThread { player.invokeMethod(name, data) } }
+                  playerListener = { name, data -> runOnUiThread { player.invokeMethod(name, data) } }
+                  ZaraPlayerService.listener = playerListener
                   player.setMethodCallHandler { call, result ->
                       when (call.method) {
                           "load" -> {
@@ -520,6 +612,14 @@ jobs:
                       }
                   }
               }
+          }
+
+          // The digital assistant: a see-through window that runs only the small panel.
+          class PanelActivity : MainActivity() {
+              override fun getDartEntrypointFunctionName(): String = "panelMain"
+              override fun getBackgroundMode(): io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode =
+                  io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode.transparent
+              override fun hideNavBar() {}
           }
           """
           import textwrap, os
@@ -1032,6 +1132,27 @@ jobs:
               mt = mt.replace("</application>", svc, 1)
               open(mf, "w").write(mt)
           print("Zara player added")
+          PY
+
+      - name: Add Zara Plus (digital assistant and settings)
+        run: |
+          python3 - <<'PY'
+          mf = "android/app/src/main/AndroidManifest.xml"
+          mt = open(mf).read()
+          if "android.intent.action.ASSIST" not in mt:
+              if "</application>" not in mt:
+                  raise SystemExit("ERROR: application not found for the assistant")
+              panel = ('<activity android:name=".PanelActivity" android:exported="true" '
+                       'android:theme="@android:style/Theme.Translucent.NoTitleBar" '
+                       'android:launchMode="singleTask" android:taskAffinity="" android:excludeFromRecents="true" '
+                       'android:hardwareAccelerated="true" android:windowSoftInputMode="adjustResize" '
+                       'android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">'
+                       '<intent-filter><action android:name="android.intent.action.ASSIST"/>'
+                       '<category android:name="android.intent.category.DEFAULT"/></intent-filter></activity>\n')
+              mt = mt.replace("</application>", panel + "    </application>", 1)
+              mt = mt.replace("<application", '<uses-permission android:name="android.permission.WRITE_SETTINGS"/>\n    <application', 1)
+              open(mf, "w").write(mt)
+          print("Zara Plus added")
           PY
 
       - name: Add Firebase (push notifications)

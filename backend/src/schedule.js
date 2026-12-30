@@ -3,7 +3,7 @@
 // reminder notification: the user taps it and presses Send.
 import { llmText } from './generate.js';
 import { grantedScopes, sendMail, checkRecipients, GErr } from './gmail.js';
-import { tgNotify } from './extras.js';
+import { tgNotify, gapi } from './extras.js';
 import { pdb, sendToUser } from './push.js';
 
 const jsonResp = (obj, status = 200) =>
@@ -60,6 +60,25 @@ export async function handleSchedule(request, env, user, url) {
       if (Array.isArray(open) && open.length >= 30) return jsonResp({ error: 'You already have 30 waiting messages. Delete some first.' }, 400);
       await pdb(env, 'POST', 'zara_schedule', '', { user_id: user.id, kind, send_at: at.toISOString(), payload: { to, number, subject, body } }, { Prefer: 'return=minimal' });
       return jsonResp({ ok: true });
+    }
+
+    if (p === '/schedule/watch') {
+      const from = cut(d.from, 100).replace(/["(){}]/g, ' ').trim();
+      if (from.length < 2) return jsonResp({ error: 'Whose mail should I watch?' }, 400);
+      const scopes = await grantedScopes(env, user.id);
+      if (!scopes.some((s) => s.includes('mail.google.com'))) return jsonResp({ error: 'Connect Gmail first (Skills tab).' }, 400);
+      const have = await pdb(env, 'GET', 'zara_schedule', `?user_id=eq.${eq(user.id)}&status=eq.watch&select=id&limit=5`);
+      if (Array.isArray(have) && have.length >= 5) return jsonResp({ error: 'You can have 5 mail alerts. Delete one first.' }, 400);
+      await pdb(env, 'POST', 'zara_schedule', '', {
+        user_id: user.id, kind: 'mailwatch', status: 'watch', send_at: new Date().toISOString(),
+        payload: { from, since: Math.floor(Date.now() / 1000) },
+      }, { Prefer: 'return=minimal' });
+      return jsonResp({ ok: true });
+    }
+
+    if (p === '/schedule/watches') {
+      const rows = await pdb(env, 'GET', 'zara_schedule', `?user_id=eq.${eq(user.id)}&status=eq.watch&select=id,payload&limit=5`);
+      return jsonResp({ items: rows || [] });
     }
 
     if (p === '/schedule/list') {
@@ -125,6 +144,31 @@ async function runOne(env, row) {
   await pdb(env, 'PATCH', 'zara_schedule', `?id=eq.${eq(row.id)}`, { status, error });
 }
 
+// Mail alerts: every 5 minutes, the watches that were checked longest ago.
+async function runWatches(env) {
+  if (new Date().getUTCMinutes() % 5 !== 0) return;
+  const rows = await pdb(env, 'GET', 'zara_schedule', '?status=eq.watch&order=send_at.asc&select=id,user_id,payload&limit=3');
+  for (const row of rows || []) {
+    const { from = '', since = 0 } = row.payload || {};
+    const started = Math.floor(Date.now() / 1000);
+    let next = since;
+    try {
+      const base = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
+      const found = await gapi(env, row.user_id, `${base}?maxResults=3&q=${eq(`from:(${from}) after:${since}`)}`);
+      const first = found?.messages?.[0];
+      if (first) {
+        const msg = await gapi(env, row.user_id, `${base}/${first.id}?format=metadata&metadataHeaders=Subject`);
+        const subject = msg?.payload?.headers?.find((h) => h.name.toLowerCase() === 'subject')?.value || '(no subject)';
+        await tell(env, row.user_id, `📧 New mail from ${from}`, cut(subject, 200), { type: 'info' });
+      }
+      next = started;
+    } catch (_) {
+      // e.g. Google needs reconnecting: try again next time
+    }
+    await pdb(env, 'PATCH', 'zara_schedule', `?id=eq.${eq(row.id)}`, { send_at: new Date().toISOString(), payload: { from, since: next } });
+  }
+}
+
 // cron, every minute
 export async function runSchedule(env) {
   try {
@@ -135,5 +179,6 @@ export async function runSchedule(env) {
         await runOne(env, row);
       } catch (_) {}
     }
+    await runWatches(env);
   } catch (_) {}
 }

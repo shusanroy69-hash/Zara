@@ -911,6 +911,9 @@ function personalization(p) {
   add('Preferred conversation style', cleanStr(p.style, 40));
   add('Favorite topics', cleanList(p.topics));
   add('Goals', cleanStr(p.goals, 160));
+  if (Array.isArray(p.memories)) {
+    for (const m of p.memories.slice(-30)) add('Asked you to remember', cleanStr(m, 300));
+  }
 
   if (!rows.length) return '';
 

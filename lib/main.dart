@@ -35,6 +35,7 @@ import 'device_service.dart';
 import 'extra_service.dart';
 import 'gmail_service.dart';
 import 'live_ui.dart';
+import 'local_music.dart';
 import 'memory_service.dart';
 import 'music_player.dart';
 import 'tts_service.dart';
@@ -1277,6 +1278,14 @@ class _ChatScreenState extends State<ChatScreen> {
       _scrollDown();
       chat.updated = DateTime.now().millisecondsSinceEpoch;
       await ChatStore.save(chat);
+      return;
+    }
+
+    // "Play the songs on my phone"
+    if (_pending.isEmpty && peek.isNotEmpty && LocalMusic.looks(peek)) {
+      _ctrl.clear();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await LocalMusic.open(context);
       return;
     }
 
@@ -3929,6 +3938,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
           ),
           const MusicBar(),
+          const LocalMusicBar(),
           _inputBar(),
         ],
       ),

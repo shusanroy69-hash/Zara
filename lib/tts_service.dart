@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'attachment_pipeline.dart';
 import 'config.dart';
+import 'zara_player.dart';
 
 // ======================================================================
 //  Natural voice for "Read aloud".
@@ -20,10 +20,8 @@ class NaturalTts {
   NaturalTts._();
   static final NaturalTts instance = NaturalTts._();
 
-  final AudioPlayer _player = AudioPlayer();
   int _gen = 0;
-  Completer<void>? _wait;
-  StreamSubscription? _sub;
+  Completer<String>? _wait;
 
   static const int _chunk = 520;
 
@@ -145,27 +143,15 @@ class NaturalTts {
   Future<void> stop() async {
     _gen++;
     final w = _wait;
-    if (w != null && !w.isCompleted) w.complete();
-    try {
-      await _player.stop();
-    } catch (_) {}
+    if (w != null && !w.isCompleted) w.complete('stopped');
+    await ZPlayer.instance.stop('tts');
   }
 
-  Future<void> _playFile(File f, int gen) async {
-    final c = Completer<void>();
-    _wait = c;
-    await _sub?.cancel();
-    _sub = _player.onPlayerComplete.listen((_) {
-      if (!c.isCompleted) c.complete();
-    });
-    try {
-      await _player.play(DeviceFileSource(f.path));
-      await c.future.timeout(const Duration(minutes: 3), onTimeout: () {});
-    } catch (_) {}
-  }
+  static Map<String, String> _item(File f) => {'uri': f.path, 'title': 'Reading aloud'};
 
   /// Speaks [text]. Calls [fallback] with the not-yet-spoken rest when a piece fails,
-  /// and [done] when everything was spoken here.
+  /// and [done] when everything was spoken here (or stopped from the notification).
+  /// Playing happens in ZaraPlayerService, so it goes on when Zara is in the background.
   Future<void> speak(
     String text,
     String lang, {
@@ -180,19 +166,48 @@ class NaturalTts {
       return;
     }
 
-    Future<File?> next = _fetch(parts[0], lang);
+    final first = await _fetch(parts[0], lang);
+    if (gen != _gen) return;
+    if (first == null) {
+      await fallback(parts.join(' '));
+      return;
+    }
 
-    for (var i = 0; i < parts.length; i++) {
-      final f = await next;
-      if (gen != _gen) return;
-      if (f == null) {
-        await fallback(parts.sublist(i).join(' '));
+    final end = Completer<String>();
+    _wait = end;
+    final sub = ZPlayer.instance.events.listen((e) {
+      if ((e == 'done:tts' || e == 'stopped:tts') && !end.isCompleted) end.complete(e.split(':').first);
+    });
+    try {
+      if (!await ZPlayer.instance.load([_item(first)], kind: 'tts', more: parts.length > 1)) {
+        if (gen == _gen) await fallback(parts.join(' '));
         return;
       }
-      if (i + 1 < parts.length) next = _fetch(parts[i + 1], lang);
-      await _playFile(f, gen);
+      var failedAt = -1;
+      for (var i = 1; i < parts.length; i++) {
+        // fetch only one piece ahead, so stopping early does not use up the voice quota
+        while (!end.isCompleted && gen == _gen && ZPlayer.instance.state.value.index < i - 1) {
+          await Future.delayed(const Duration(milliseconds: 300));
+        }
+        if (end.isCompleted || gen != _gen) break;
+        final f = await _fetch(parts[i], lang);
+        if (gen != _gen || end.isCompleted) break;
+        if (f == null) {
+          failedAt = i;
+          await ZPlayer.instance.append([], more: false);
+          break;
+        }
+        await ZPlayer.instance.append([_item(f)], more: i < parts.length - 1);
+      }
+      final how = await end.future.timeout(const Duration(minutes: 30), onTimeout: () => 'stopped');
       if (gen != _gen) return;
+      if (how == 'done' && failedAt > 0) {
+        await fallback(parts.sublist(failedAt).join(' '));
+        return;
+      }
+      done();
+    } finally {
+      await sub.cancel();
     }
-    done();
   }
 }

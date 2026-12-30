@@ -55,7 +55,7 @@ class _HomeShellState extends State<HomeShell> {
       child: Pop(
         onTap: () => _go(i),
         child: SizedBox(
-          height: 48,
+          height: 44,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -109,7 +109,7 @@ class _HomeShellState extends State<HomeShell> {
               decoration: BoxDecoration(
                 border: Border(top: BorderSide(color: fgOf(context).withAlpha(22), width: 0.6)),
               ),
-              padding: const EdgeInsets.fromLTRB(18, 2, 18, 0),
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
               child: Row(
                 children: [
                   _btn(0, Icons.article_rounded, Icons.article_outlined, 'Reports'),

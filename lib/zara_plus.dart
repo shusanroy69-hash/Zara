@@ -22,10 +22,62 @@ class ZaraPlus {
 
   // Goes up each time Zara is opened as the phone's digital assistant.
   static final ValueNotifier<int> assist = ValueNotifier(0);
+  // Goes up when the panel leaves the screen.
+  static final ValueNotifier<int> hidden = ValueNotifier(0);
+  static const fastVoiceKey = 'zara_fast_voice';
+
+  static Future<bool> _yes(String method, [Map<String, dynamic>? args]) async {
+    try {
+      return await _ch.invokeMethod(method, args) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> agentOn() => _yes('agentGet');
+  static Future<void> setAgent(bool on) => _yes('agentSet', {'on': on});
+  static Future<bool> overlayAllowed() => _yes('overlayAllowed');
+  static Future<void> askOverlay() => _yes('overlayAsk');
+  static Future<void> overlayShow() => _yes('overlayShow');
+  static Future<void> openAssistSettings() => _yes('assistSettings');
+  static Future<void> dropPanelEngine() => _yes('dropEngine');
+
+  static Future<String> addTile() async {
+    try {
+      return (await _ch.invokeMethod('addTile') ?? 'unsupported').toString();
+    } catch (_) {
+      return 'unsupported';
+    }
+  }
+
+  // Once at app start, for people who have not allowed it yet.
+  static bool _asked = false;
+  static Future<void> askOverlayOnce(BuildContext context) async {
+    if (_asked) return;
+    _asked = true;
+    bool allowed = true;
+    try {
+      allowed = await _ch.invokeMethod('overlayAllowed') == true;
+    } catch (_) {}
+    if (allowed || !context.mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Display over other apps'),
+        content: const Text('Allow this so Zara can open apps for you and show a small "Back to Zara" strip on top of them.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Allow')),
+        ],
+      ),
+    );
+    if (ok == true) await askOverlay();
+  }
 
   static Future<void> init() async {
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'assist') await _takeAssist();
+      if (call.method == 'hidden') hidden.value++;
     });
     await _takeAssist();
   }

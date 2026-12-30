@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'device_service.dart';
+import 'zara_plus.dart';
 
 // ======================================================================
 //  PHONE ACTIONS (free, no extra service):
@@ -339,13 +340,32 @@ class PhoneActions {
     return null;
   }
 
+  // Apps are opened only with "Display over other apps", so the "Back to Zara" strip can be shown.
+  static Future<PhoneResult?> _needOverlay(bool hi) async {
+    if (await ZaraPlus.overlayAllowed()) return null;
+    await ZaraPlus.askOverlay();
+    return PhoneResult(
+        hi
+            ? 'पहले Zara को "Display over other apps" की अनुमति दीजिए, फिर वही बात दोबारा कहिए।'
+            : 'First allow "Display over other apps" for Zara, then say it again.',
+        ok: false);
+  }
+
   static Future<PhoneResult> _openSpecial(String what, bool hi) async {
+    if (what == 'camera') {
+      final need = await _needOverlay(hi);
+      if (need != null) return need;
+    }
     final ok = await _special(what);
+    if (ok && what == 'camera') await ZaraPlus.overlayShow();
     return PhoneResult(ok ? (hi ? 'खोल दिया।' : 'Opened.') : (hi ? 'यह नहीं खुल पाया।' : 'Could not open it.'), ok: ok);
   }
 
   static Future<PhoneResult> _openKnown(String key, bool hi) async {
+    final need = await _needOverlay(hi);
+    if (need != null) return need;
     final ok = await _call('openApp', {'packages': _apps[key]});
+    if (ok) await ZaraPlus.overlayShow();
     final name = key[0].toUpperCase() + key.substring(1);
     if (ok) return PhoneResult(hi ? '$name खोल दिया।' : 'Opened $name.');
     return PhoneResult(hi ? '$name इस फ़ोन में नहीं मिला।' : '$name is not installed on this phone.', ok: false);
@@ -453,10 +473,13 @@ class PhoneActions {
       uri = Uri.parse('sms:$n${body.isNotEmpty ? '?body=${Uri.encodeComponent(body)}' : ''}');
     }
 
+    final need = await _needOverlay(hi);
+    if (need != null) return need;
     bool ok = false;
     try {
       ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {}
+    if (ok) await ZaraPlus.overlayShow();
 
     final app = wa ? 'WhatsApp' : 'SMS';
     if (!ok) return PhoneResult(hi ? '$app नहीं खुल पाया।' : 'Could not open $app.', ok: false);
@@ -536,10 +559,13 @@ class PhoneActions {
           : 'Opened Google Maps directions to "$dest"${origin.isNotEmpty ? ' from $origin' : ''}. Distance and time are shown there.';
     }
 
+    final need = await _needOverlay(hi);
+    if (need != null) return need;
     bool ok = false;
     try {
       ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {}
+    if (ok) await ZaraPlus.overlayShow();
     return ok ? PhoneResult(msg) : PhoneResult(hi ? 'Google Maps नहीं खुल पाया।' : 'Could not open Google Maps.', ok: false);
   }
 }

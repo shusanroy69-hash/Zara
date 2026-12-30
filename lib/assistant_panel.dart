@@ -68,12 +68,12 @@ class _AssistantPanelState extends State<AssistantPanel> with SingleTickerProvid
   }
 
   String get _status {
-    if (!widget.signedIn) return 'पहले Zara ऐप खोलकर sign in कीजिए';
-    if (widget.listening) return 'सुन रही हूँ…';
-    if (widget.writing) return 'समझ रही हूँ…';
-    if (widget.thinking) return 'कर रही हूँ…';
-    if (widget.speaking) return 'बोल रही हूँ…';
-    return widget.live ? 'Live चालू है' : 'बताइए, क्या करूँ?';
+    if (!widget.signedIn) return 'Open the Zara app and sign in first';
+    if (widget.listening) return 'Listening…';
+    if (widget.writing) return 'Got it…';
+    if (widget.thinking) return 'Working on it…';
+    if (widget.speaking) return 'Speaking…';
+    return widget.live ? 'Live is on' : 'How can I help?';
   }
 
   Widget _round(IconData icon, String tip, VoidCallback onTap, {double size = 40, Color? color}) => Tooltip(
@@ -157,7 +157,7 @@ class _AssistantPanelState extends State<AssistantPanel> with SingleTickerProvid
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
-                  hintText: 'यहाँ लिखिए…',
+                  hintText: 'Type here…',
                   hintStyle: TextStyle(color: Colors.white.withAlpha(110)),
                 ),
               ),

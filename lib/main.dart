@@ -46,6 +46,8 @@ import 'update_check.dart';
 import 'zara_plus.dart';
 import 'zara_player.dart';
 import 'assistant_panel.dart';
+import 'agent_screen.dart';
+import 'dart:math' as math;
 import 'media_control.dart';
 import 'md_view.dart' show LinkText;
 import 'phone_actions.dart';
@@ -506,7 +508,9 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!widget.panel) {
           UpdateCheck.run(context);
           PushService.start(context);
+          ZaraPlus.askOverlayOnce(context);
         }
+        ZaraPlus.hidden.addListener(_onHidden);
         ZaraPlus.assist.addListener(_onAssist);
         ZaraPlus.init();
       }
@@ -518,13 +522,17 @@ class _ChatScreenState extends State<ChatScreen> {
       ).catchError((_) => http.Response('', 0));
     }
 
+    _life = AppLifecycleListener(onResume: _syncSession);
+
     _tts.setCompletionHandler(() {
+      _queueStep();
       if (mounted && _speaking != null) {
         setState(() => _speaking = null);
       }
     });
 
     _tts.setErrorHandler((_) {
+      _queueStep();
       if (mounted && _speaking != null) {
         setState(() => _speaking = null);
       }
@@ -553,6 +561,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _voice.dispose();
     _speech.stop();
     ZaraPlus.assist.removeListener(_onAssist);
+    ZaraPlus.hidden.removeListener(_onHidden);
+    _life?.dispose();
     _talkTimer?.cancel();
     _tts.stop();
     NaturalTts.instance.stop();
@@ -734,6 +744,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _stopSpeaking() async {
     await NaturalTts.instance.stop();
+    _ttsPending = 0;
     await _tts.stop();
 
     if (mounted && _speaking != null) {
@@ -799,13 +810,50 @@ class _ChatScreenState extends State<ChatScreen> {
     if (mounted && n != _nick) setState(() => _nick = n);
   }
 
-  // Opened as the phone's digital assistant: start listening right away.
+  // Opened as the phone's digital assistant: a fresh conversation with Live already on.
   void _onAssist() {
-    Future.delayed(const Duration(milliseconds: 600), () {
-      if (mounted && !_listening && !_talking && Supabase.instance.client.auth.currentUser != null) {
-        _startTalk(live: false);
-      }
-    });
+    if (widget.panel) _openFresh();
+  }
+
+  bool _wasHidden = true;
+  AppLifecycleListener? _life;
+
+  Future<void> _openFresh() async {
+    await _syncSession();
+    if (!mounted) return;
+    if (_wasHidden && !_loading && !_preparing) {
+      _numberPick = null;
+      _ctrl.clear();
+      setState(() {
+        _chat = Chat(id: ChatStore.newId());
+        _bot = null;
+      });
+    }
+    _wasHidden = false;
+    await Future.delayed(const Duration(milliseconds: 150));
+    if (mounted && !_listening && !_talking && Supabase.instance.client.auth.currentUser != null) {
+      await _startTalk(live: true);
+    }
+  }
+
+  void _onHidden() {
+    if (!widget.panel) return;
+    _wasHidden = true;
+    _endTalk().then((_) => _stopSpeaking());
+  }
+
+  // The panel keeps running in the background, so read the newest saved login before using it.
+  Future<void> _syncSession() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      final ref = Uri.parse(supabaseUrl).host.split('.').first;
+      final saved = p.getString('sb-$ref-auth-token');
+      if (saved == null) return;
+      final token = (jsonDecode(saved) as Map)['refresh_token'];
+      final auth = Supabase.instance.client.auth;
+      if (token != null && token != auth.currentSession?.refreshToken) await auth.recoverSession(saved);
+    } catch (_) {}
   }
 
   // ---------- panel: hands-free talking ----------
@@ -816,7 +864,10 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _talkBusy = false;
   bool _heard = false;
   int _quiet = 0;
+  int _loud = 0;
   int _ticks = 0;
+  double _floor = 0; // background noise
+  double _peak = 0; // your voice
 
   Future<void> _startTalk({required bool live}) async {
     if (_talking || _loading || _preparing || _micWaiting) return;
@@ -831,13 +882,16 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     _talkTimer?.cancel();
-    _talkTimer = Timer.periodic(const Duration(milliseconds: 300), (_) => _talkTick());
+    _talkTimer = Timer.periodic(const Duration(milliseconds: 100), (_) => _talkTick());
   }
 
   Future<void> _listen() async {
     _heard = false;
     _quiet = 0;
+    _loud = 0;
     _ticks = 0;
+    _floor = 0;
+    _peak = 0;
     _ctrl.clear();
     if (!_listening) await _toggleMic();
   }
@@ -850,7 +904,8 @@ class _ChatScreenState extends State<ChatScreen> {
       await _endTalk();
       return;
     }
-    if (_speaking != null || _loading || _micWaiting) return;
+    if (_ttsPending > 0 && DateTime.now().difference(_ttsSince).inSeconds > 45) _ttsPending = 0;
+    if (_speaking != null || _ttsPending > 0 || _loading || _micWaiting) return;
     if (!_listening) {
       _talkBusy = true;
       await _listen();
@@ -858,18 +913,74 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!_listening) await _endTalk();
       return;
     }
+    final level = _voice.rms;
+    if (level <= 0) return;
     _ticks++;
-    if (_voice.wave.value.last > 0.3) {
-      _heard = true;
+    _floor = _floor == 0 ? level : math.min(_floor * 1.02 + 1, level);
+    _peak = math.max(_peak, level);
+    final line = math.max(350.0, math.max(math.min(_floor * 2.2, 1500.0), _peak * 0.22));
+    if (level > line) {
       _quiet = 0;
-    } else if (_heard) {
-      _quiet++;
+      if (++_loud >= 2) _heard = true;
+    } else {
+      _loud = 0;
+      if (_heard) _quiet++;
     }
-    if (_heard && (_quiet >= 6 || _ticks >= 100)) {
+    // about 1.2 seconds of silence after you spoke
+    if (_heard && (_quiet >= 12 || _ticks >= 200)) {
       await _talkTurn();
-    } else if (!_heard && _ticks >= 34) {
+    } else if (!_heard && _ticks >= 300) {
       await _endTalk();
     }
+  }
+
+  // ---------- fast voice: speak each sentence while the answer is still arriving ----------
+  int _ttsPending = 0;
+  DateTime _ttsSince = DateTime.now();
+  Msg? _feedMsg;
+  String _fed = '';
+  Future<void> _feeding = Future.value();
+
+  void _queueStep() {
+    if (_ttsPending > 0) {
+      _ttsPending--;
+      _ttsSince = DateTime.now();
+    }
+  }
+
+  void _feed(int before, bool done) {
+    if (!mounted || !_talking || !_liveMode || _chat.msgs.length <= before) return;
+    Msg? m;
+    for (final x in _chat.msgs.skip(before)) {
+      if (!x.mine && !x.isNotice) m = x;
+    }
+    if (m == null) return;
+    final text = NaturalTts.clean(_speakable(m.text));
+    if (!identical(m, _feedMsg) || !text.startsWith(_fed)) {
+      _feedMsg = m;
+      _fed = '';
+    }
+    var rest = text.substring(_fed.length);
+    if (!done) {
+      final ends = RegExp(r'[.!?।॥\n](?=\s)').allMatches(rest);
+      if (ends.isEmpty) return;
+      rest = rest.substring(0, ends.last.end);
+    }
+    _fed += rest;
+    final say = rest.trim();
+    if (say.isEmpty) return;
+    _ttsPending++;
+    _ttsSince = DateTime.now();
+    _feeding = _feeding.then((_) async {
+      if (!_talking) return;
+      try {
+        await _tts.setLanguage(_ttsLang(say));
+        await _tts.setQueueMode(1);
+        await _tts.speak(say);
+      } catch (_) {
+        _queueStep();
+      }
+    });
   }
 
   Future<void> _talkTurn() async {
@@ -878,8 +989,17 @@ class _ChatScreenState extends State<ChatScreen> {
     await _stopMic();
     if (mounted && _talking && _ctrl.text.trim().isNotEmpty) {
       final before = _chat.msgs.length;
+      final p = await SharedPreferences.getInstance();
+      final fast = _liveMode && (p.getBool(ZaraPlus.fastVoiceKey) ?? true);
+      _feedMsg = null;
+      _fed = '';
+      final feeder = fast ? Timer.periodic(const Duration(milliseconds: 150), (_) => _feed(before, false)) : null;
       await _send();
-      if (mounted && _talking && _liveMode && _chat.msgs.length > before) {
+      feeder?.cancel();
+      if (fast) {
+        _feed(before, true);
+        await _feeding;
+      } else if (mounted && _talking && _liveMode && _chat.msgs.length > before) {
         final last = _chat.msgs.last;
         if (!last.mine && !last.isError && last.text.trim().isNotEmpty) {
           _togglePlay(last);
@@ -905,14 +1025,21 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _closePanel() async {
+    _wasHidden = true;
     await _endTalk();
     await _stopSpeaking();
+    MusicController.instance.stop();
+    // signed out: start clean next time
+    if (Supabase.instance.client.auth.currentUser == null) await ZaraPlus.dropPanelEngine();
     await SystemNavigator.pop();
   }
 
   Widget _panel() {
     final typing = _loading && _bot == null;
     final msgs = _chat.msgs;
+    try {
+      WakelockPlus.toggle(enable: _liveMode || _loading);
+    } catch (_) {}
     return ListenableBuilder(
       listenable: MusicController.instance,
       builder: (context, _) => AssistantPanel(
@@ -934,7 +1061,7 @@ class _ChatScreenState extends State<ChatScreen> {
         listening: _listening,
         writing: _micWaiting,
         thinking: _loading || _preparing,
-        speaking: _speaking != null,
+        speaking: _speaking != null || _ttsPending > 0,
         live: _liveMode,
         onSend: () async {
           if (_talking) await _endTalk();
@@ -1060,7 +1187,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _liveTick() async {
-    if (!_listening || _liveBusy || _liveFails >= 2) return;
+    if (_talking || !_listening || _liveBusy || _liveFails >= 2) return;
     final sec = _voice.seconds;
     if (sec < 3 || sec > 45) return;
     _liveBusy = true;
@@ -3716,7 +3843,7 @@ class _ChatScreenState extends State<ChatScreen> {
       top: false,
       bottom: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 4, narrow ? 8 : 10, 2),
+        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 2, narrow ? 8 : 10, 0),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4073,6 +4200,17 @@ class _ChatScreenState extends State<ChatScreen> {
                             ..._chatRows(fg),
                           ],
                         ),
+                ),
+                Align(
+                  alignment: Alignment.bottomRight,
+                  child: IconButton(
+                    tooltip: 'Settings',
+                    icon: Icon(Icons.settings_rounded, color: fg),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentSettingsScreen()));
+                    },
+                  ),
                 ),
               ],
             ),

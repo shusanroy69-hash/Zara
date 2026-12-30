@@ -29,6 +29,7 @@ class VoiceInput {
   final ValueNotifier<List<double>> wave = ValueNotifier<List<double>>(List<double>.filled(44, 0));
   double _smooth = 0;
   bool recording = false;
+  double rms = 0; // loudness of the latest piece, used to notice when you stop talking
   void Function()? onMax;
   Timer? _maxTimer;
 
@@ -40,6 +41,7 @@ class VoiceInput {
       if (!await _rec.hasPermission()) return false;
       _pcm.clear();
       _smooth = 0;
+      rms = 0;
       wave.value = List<double>.filled(44, 0);
       final stream = await _rec.startStream(const RecordConfig(
         encoder: AudioEncoder.pcm16bits,
@@ -71,7 +73,7 @@ class VoiceInput {
       final v = bd.getInt16(i * 2, Endian.little).toDouble();
       sum += v * v;
     }
-    final rms = math.sqrt(sum / n);
+    rms = math.sqrt(sum / n);
     var lvl = (rms / 5500).clamp(0.0, 1.0);
     lvl = math.pow(lvl, 0.6).toDouble();
     _smooth = _smooth * 0.35 + lvl * 0.65;

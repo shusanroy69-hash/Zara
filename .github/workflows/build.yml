@@ -263,12 +263,9 @@ jobs:
           pkg = m.group(0) if m else "package com.example.my_agent"
           code = pkg + """
 
-          import android.app.PendingIntent
-          import android.content.BroadcastReceiver
           import android.content.Context
           import android.content.Intent
-          import android.content.IntentFilter
-          import android.content.pm.PackageInstaller
+          import androidx.core.content.FileProvider
           import android.media.AudioManager
           import android.net.Uri
           import android.os.Build
@@ -285,22 +282,6 @@ jobs:
           import java.io.File
 
           class MainActivity : FlutterActivity() {
-              private val installAction = "io.srehub.zara.INSTALL_DONE"
-
-              private val installReceiver = object : BroadcastReceiver() {
-                  override fun onReceive(context: Context, intent: Intent) {
-                      val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
-                      if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                          @Suppress("DEPRECATION")
-                          val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                          if (confirm != null) {
-                              confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                              try { startActivity(confirm) } catch (e: Exception) { }
-                          }
-                      }
-                  }
-              }
-
               private fun go(i: Intent): Boolean {
                   return try {
                       i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -341,20 +322,6 @@ jobs:
                       }
                   } catch (e: Exception) {
                   }
-                  try {
-                      val f = IntentFilter(installAction)
-                      if (Build.VERSION.SDK_INT >= 33) {
-                          registerReceiver(installReceiver, f, Context.RECEIVER_NOT_EXPORTED)
-                      } else {
-                          registerReceiver(installReceiver, f)
-                      }
-                  } catch (e: Exception) {
-                  }
-              }
-
-              override fun onDestroy() {
-                  try { unregisterReceiver(installReceiver) } catch (e: Exception) { }
-                  super.onDestroy()
               }
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -367,27 +334,14 @@ jobs:
                   hideNavBar()
               }
 
-              // Installs the downloaded Zara update over the old app (same signing key).
+              // Opens Android's own installer, which shows the "Updating" screen and the result.
               private fun installApk(path: String): String {
                   return try {
-                      val pi = packageManager.packageInstaller
-                      val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-                      val id = pi.createSession(params)
-                      val session = pi.openSession(id)
-                      val f = File(path)
-                      f.inputStream().use { ins ->
-                          session.openWrite("zara", 0, f.length()).use { out ->
-                              ins.copyTo(out)
-                              session.fsync(out)
-                          }
-                      }
-                      val doneIntent = Intent(installAction).setPackage(packageName)
-                      var flags = PendingIntent.FLAG_UPDATE_CURRENT
-                      if (Build.VERSION.SDK_INT >= 31) flags = flags or PendingIntent.FLAG_MUTABLE
-                      val pend = PendingIntent.getBroadcast(this, id, doneIntent, flags)
-                      session.commit(pend.intentSender)
-                      session.close()
-                      "started"
+                      val uri = FileProvider.getUriForFile(this, packageName + ".zaraupdate", File(path))
+                      val i = Intent(Intent.ACTION_VIEW)
+                          .setDataAndType(uri, "application/vnd.android.package-archive")
+                          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      if (go(i)) "started" else "error"
                   } catch (e: Exception) {
                       "error"
                   }
@@ -542,8 +496,31 @@ jobs:
           """
           open(os.path.join(os.path.dirname(path), "ZaraNotifService.kt"), "w").write(textwrap.dedent(notif).lstrip("\n"))
 
+          # Update installer: our own FileProvider hands the downloaded APK to Android's installer
+          prov = pkg + """
+
+          class ZaraFileProvider : androidx.core.content.FileProvider()
+          """
+          open(os.path.join(os.path.dirname(path), "ZaraFileProvider.kt"), "w").write(textwrap.dedent(prov).lstrip("\n"))
+          os.makedirs("android/app/src/main/res/xml", exist_ok=True)
+          open("android/app/src/main/res/xml/zara_paths.xml", "w").write(
+              '<?xml version="1.0" encoding="utf-8"?>\n<paths><cache-path name="update" path="." /></paths>\n')
+          for name in ("android/app/build.gradle.kts", "android/app/build.gradle"):
+              if os.path.exists(name):
+                  with open(name, "a") as g:
+                      g.write('\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n}\n')
+                  break
+
           mf = "android/app/src/main/AndroidManifest.xml"
           mt = open(mf).read()
+          if "ZaraFileProvider" not in mt:
+              name = pkg.replace("package", "").strip() + ".ZaraFileProvider"
+              provider = ('<provider android:name="' + name + '" android:authorities="${applicationId}.zaraupdate" '
+                          'android:exported="false" android:grantUriPermissions="true">'
+                          '<meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/zara_paths"/>'
+                          '</provider>\n    </application>')
+              mt = mt.replace("</application>", provider, 1)
+              open(mf, "w").write(mt)
           if "ZaraNotifService" not in mt:
               cls = pkg.replace("package", "").strip() + ".ZaraNotifService"
               svc = ('<service android:name="' + cls + '" android:exported="true" android:label="Zara" '

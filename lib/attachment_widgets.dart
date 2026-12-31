@@ -103,7 +103,7 @@ Future<void> showAttachSheet(
 class AttachTray extends StatelessWidget {
   final List<ZaraAttachment> items;
   final void Function(ZaraAttachment) onRemove;
-  final VoidCallback onRetry;
+  final void Function(ZaraAttachment) onRetry;
 
   const AttachTray({
     super.key,
@@ -126,7 +126,7 @@ class AttachTray extends StatelessWidget {
         itemBuilder: (_, i) => _TrayChip(
           a: items[i],
           onRemove: () => onRemove(items[i]),
-          onRetry: onRetry,
+          onRetry: () => onRetry(items[i]),
         ),
       ),
     );
@@ -162,7 +162,6 @@ class _TrayChip extends StatelessWidget {
     final fg = fgOf(context);
     final bad = a.status == AttachStatus.failed;
     final warn = a.status == AttachStatus.unsupported;
-    final busy = a.status == AttachStatus.uploading || a.status == AttachStatus.processing;
 
     final stateColor = bad
         ? const Color(0xFFFF6B6B)
@@ -242,16 +241,20 @@ class _TrayChip extends StatelessWidget {
               ],
             ),
           ),
-          if (!busy)
-            Positioned(
+          // Always there, also while the file is uploading.
+          Positioned(
               top: 2,
               right: 2,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: onRemove,
                 child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Icon(Icons.close_rounded, size: 18, color: fg.withAlpha(200)),
+                  padding: const EdgeInsets.all(3),
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: fg.withAlpha(36)),
+                    child: Icon(Icons.close_rounded, size: 16, color: fg),
+                  ),
                 ),
               ),
             ),

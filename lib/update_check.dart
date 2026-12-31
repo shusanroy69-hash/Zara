@@ -63,10 +63,50 @@ class UpdateCheck {
     return best;
   }
 
+  static OverlayEntry? _shown;
+
+  // A small popup in the middle of the screen that goes away by itself after 3 seconds.
+  static void _popup(OverlayState? overlay, String text, IconData icon) {
+    if (overlay == null || !overlay.mounted) return;
+    _shown?.remove();
+    final entry = OverlayEntry(
+      builder: (_) => IgnorePointer(
+        child: Center(
+          child: Material(
+            color: const Color(0xF21F1F24),
+            borderRadius: BorderRadius.circular(18),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 270),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, color: const Color(0xFF7DDC8A), size: 30),
+                    const SizedBox(height: 8),
+                    Text(text, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 14)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _shown = entry;
+    overlay.insert(entry);
+    Future<void>.delayed(const Duration(seconds: 3), () {
+      if (identical(_shown, entry)) {
+        entry.remove();
+        _shown = null;
+      }
+    });
+  }
+
   // Used by the "Check for update" button in Skills. Always tells the user what happened.
   static Future<void> manual(BuildContext context) async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    void say(String t) => messenger?.showSnackBar(SnackBar(content: Text(t)));
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    void say(String t, [IconData icon = Icons.info_outline_rounded]) => _popup(overlay, t, icon);
     try {
       final rel = await _newest();
       if (rel == null) {
@@ -78,7 +118,7 @@ class UpdateCheck {
         return;
       }
       if (rel.build <= kBuildNumber) {
-        say('You have the newest version ($kVersionLabel).');
+        say('You are on the latest version ($kVersionLabel)', Icons.check_circle_rounded);
         return;
       }
       _done = false;

@@ -483,6 +483,10 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _preparing = false; // uploading / reading attachments before the AI is asked
   bool _cancelPrep = false;
   http.Client _upClient = http.Client();
+  // Uploads start as soon as a file is attached; one connection per file, so one can be removed.
+  final Map<String, http.Client> _jobs = {};
+  final Set<String> _removedIds = {};
+  Future<void> _readQueue = Future<void>.value(); // files are read by the backend one at a time
 
   Msg? _bot;
   // A numbered list Zara just showed ("which Alok?"): the next message may be the answer ("1", "the second one").
@@ -555,6 +559,10 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _http.close();
+    for (final c in _jobs.values.toList()) {
+      c.close();
+    }
+    _jobs.clear();
     _upClient.close();
     _ctrl.dispose();
     _scroll.dispose();
@@ -1368,6 +1376,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (list.isEmpty) return;
 
     var skipped = 0;
+    final added = <ZaraAttachment>[];
 
     setState(() {
       for (final a in list) {
@@ -1379,17 +1388,103 @@ class _ChatScreenState extends State<ChatScreen> {
         }
 
         _pending.add(a);
+        added.add(a);
       }
     });
+
+    for (final a in added) {
+      _startUpload(a);
+    }
 
     if (skipped > 0) {
       _note('Only $kMaxAttachCount attachments can be sent in one message.');
     }
   }
 
+  // Upload one file and let the backend read it, in the background.
+  void _startUpload(ZaraAttachment a) {
+    if (a.status == AttachStatus.unsupported || a.status == AttachStatus.ready) return;
+    if (_jobs.containsKey(a.id)) return;
+
+    final client = http.Client();
+    _jobs[a.id] = client;
+    _runUpload(a, client, _chat.id);
+  }
+
+  Future<void> _runUpload(ZaraAttachment a, http.Client client, String chatId) async {
+    bool alive() => mounted && identical(_jobs[a.id], client);
+    void Function()? release;
+
+    try {
+      if (a.remotePath == null) {
+        setState(() {
+          a.status = AttachStatus.uploading;
+          a.progress = 0;
+          a.error = null;
+        });
+
+        await AttachmentPipeline.upload(
+          a,
+          chatId: chatId,
+          client: client,
+          onProgress: (p) {
+            if (alive() && (p - a.progress >= 0.02 || p >= 1)) {
+              setState(() => a.progress = p);
+            }
+          },
+        );
+      }
+
+      if (alive()) {
+        setState(() {
+          a.status = AttachStatus.processing;
+          a.error = null;
+        });
+
+        final before = _readQueue;
+        final turn = Completer<void>();
+        _readQueue = turn.future;
+        release = turn.complete;
+        await before;
+
+        if (alive()) {
+          await AttachmentPipeline.process(
+            [a],
+            client: client,
+            onUpdate: () {
+              if (mounted) setState(() {});
+            },
+          );
+        }
+      }
+    } catch (e) {
+      if (alive()) {
+        setState(() {
+          a.status = AttachStatus.failed;
+          a.error = AttachmentPipeline.friendly(e);
+        });
+      }
+    } finally {
+      release?.call();
+      // Removed while it was on the way: do not leave the file in Storage.
+      final path = a.remotePath;
+      if (_removedIds.remove(a.id) && path != null) AttachmentPipeline.deleteRemote([path]);
+      if (identical(_jobs[a.id], client)) {
+        _jobs.remove(a.id);
+        if (mounted) setState(() {});
+      }
+      client.close();
+    }
+  }
+
   void _removeAttachment(ZaraAttachment a) {
-    if (_preparing) return;
+    final client = _jobs.remove(a.id);
+    if (client != null) _removedIds.add(a.id);
+    client?.close(); // stops the running upload
     setState(() => _pending.remove(a));
+
+    final path = a.remotePath;
+    if (client == null && path != null) AttachmentPipeline.deleteRemote([path]);
   }
 
   void _cancelPreparation() {
@@ -1419,83 +1514,20 @@ class _ChatScreenState extends State<ChatScreen> {
     _cancelPrep = false;
 
     try {
-      final chatId = _chat.id;
-
-      for (final a in _pending) {
-        if (a.remotePath != null) continue;
-
-        if (_cancelPrep) return false;
-
-        setState(() {
-          a.status = AttachStatus.uploading;
-          a.progress = 0;
-          a.error = null;
-        });
-
-        try {
-          await AttachmentPipeline.upload(
-            a,
-            chatId: chatId,
-            client: _upClient,
-            onProgress: (p) {
-              if (mounted && (p - a.progress >= 0.02 || p >= 1)) {
-                setState(() => a.progress = p);
-              }
-            },
-          );
-        } catch (e) {
-          if (!mounted) return false;
-
-          setState(() {
-            if (_cancelPrep) {
-              a.status = AttachStatus.waiting;
-              a.error = null;
-            } else {
-              a.status = AttachStatus.failed;
-              a.error = AttachmentPipeline.friendly(e);
-            }
-          });
-
-          return false;
-        }
+      for (final a in _pending.toList()) {
+        _startUpload(a); // does nothing for finished or running ones
       }
 
-      final need = _pending
-          .where((a) => a.status != AttachStatus.ready && a.status != AttachStatus.unsupported)
-          .toList();
-
-      if (need.isNotEmpty) {
-        setState(() {
-          for (final a in need) {
-            a.status = AttachStatus.processing;
-            a.error = null;
-          }
-        });
-
-        await AttachmentPipeline.process(
-          need,
-          client: _upClient,
-          onUpdate: () {
-            if (mounted) setState(() {});
-          },
-        );
+      while (_pending.any((a) => _jobs.containsKey(a.id))) {
+        if (_cancelPrep || !mounted) return false;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
       }
 
-      if (!mounted) return false;
+      if (!mounted || _cancelPrep) return false;
 
-      if (_cancelPrep) {
-        setState(() {
-          for (final a in need) {
-            if (a.status != AttachStatus.ready && a.status != AttachStatus.unsupported) {
-              a.status = AttachStatus.waiting;
-              a.error = null;
-            }
-          }
-        });
-        return false;
-      }
-
-      return !_pending.any((a) => a.status == AttachStatus.failed);
+      return _pending.every((a) =>
+          a.status == AttachStatus.ready ||
+          (a.status == AttachStatus.unsupported && a.remotePath != null));
     } finally {
       if (mounted) setState(() => _preparing = false);
     }
@@ -1877,7 +1909,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _preparing = false);
       if (!mounted) return;
 
-      if (r0 != null && r0['action'] == 'image_edit') {
+      if (r0 != null && r0['action'] == 'image_edit' && _pending.isNotEmpty) {
         editSrcPath = _pending.first.path;
         editSource = await GenIO.prepareEditImage(editSrcPath);
         if (editSource != null) editRoute = r0;
@@ -1888,9 +1920,15 @@ class _ChatScreenState extends State<ChatScreen> {
       final ready = await _prepareAttachments();
       if (!ready || !mounted) return; // the text and files stay in the box so you can retry
 
+      if (_pending.isEmpty && text.isEmpty) return; // every file was removed meanwhile
+
       refs = _pending.map((a) => a.toRef()).toList();
       _ctrl.clear();
     } else if (hasAtt) {
+      // The photo is being edited from the phone, so its upload is not needed any more.
+      for (final a in _pending) {
+        _jobs.remove(a.id)?.close();
+      }
       refs = _pending.map((a) => a.toRef()).toList();
       _ctrl.clear();
     }
@@ -3852,7 +3890,7 @@ class _ChatScreenState extends State<ChatScreen> {
             AttachTray(
               items: _pending,
               onRemove: _removeAttachment,
-              onRetry: _send,
+              onRetry: _startUpload,
             ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -4487,65 +4525,65 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   Widget _deviceRow(Color fg, IconData icon, String title, String hint, bool on, bool contacts) {
+    return _connRow(
+      fg,
+      icon,
+      title,
+      on ? 'Connected' : hint,
+      _devBusy
+          ? _spinner()
+          : on
+              ? _offBtn(fg, 'Disconnect', () => _toggleDevice(contacts))
+              : _onBtn('Connect', () => _toggleDevice(contacts)),
+    );
+  }
+
+  // One plain row: icon, title, small text and a button / switch on the right.
+  Widget _connRow(Color fg, IconData icon, String title, String sub, Widget trailing) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: GlassBox(
-        radius: 16,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            Icon(icon, color: fg, size: 22),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: TextStyle(fontSize: 15, color: fg)),
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        children: [
+          Icon(icon, color: fg.withAlpha(200), size: 22),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: TextStyle(fontSize: 15.5, color: fg)),
+                if (sub.isNotEmpty)
                   Text(
-                    on ? 'Connected' : hint,
-                    style: TextStyle(fontSize: 12, color: fg.withAlpha(150)),
+                    sub,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: fg.withAlpha(140)),
                   ),
-                ],
-              ),
+              ],
             ),
-            if (_devBusy)
-              const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-            else
-              on
-                  ? OutlinedButton(onPressed: () => _toggleDevice(contacts), child: const Text('Disconnect'))
-                  : FilledButton(onPressed: () => _toggleDevice(contacts), child: const Text('Connect')),
-          ],
-        ),
+          ),
+          const SizedBox(width: 8),
+          trailing,
+        ],
       ),
     );
   }
 
-  // One settings row: icon, title, small text and a button / switch on the right.
-  Widget _connRow(Color fg, IconData icon, String title, String sub, Widget trailing) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: GlassBox(
-        radius: 16,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            Icon(icon, color: fg, size: 22),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: TextStyle(fontSize: 15, color: fg)),
-                  Text(sub, style: TextStyle(fontSize: 12, color: fg.withAlpha(150))),
-                ],
-              ),
-            ),
-            trailing,
-          ],
-        ),
-      ),
-    );
-  }
+  Widget _onBtn(String label, VoidCallback onTap) => TextButton(
+        onPressed: onTap,
+        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+        child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+      );
+
+  Widget _offBtn(Color fg, String label, VoidCallback onTap) => TextButton(
+        onPressed: onTap,
+        style: TextButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: fg.withAlpha(140)),
+        child: Text(label),
+      );
+
+  Widget _section(Color fg, String t) => Padding(
+        padding: const EdgeInsets.only(top: 18, bottom: 4),
+        child: Text(t, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg.withAlpha(130))),
+      );
 
   Widget _spinner() => const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2));
 
@@ -4611,8 +4649,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       _devBusy
           ? _spinner()
           : on
-              ? OutlinedButton(onPressed: _togglePcal, child: const Text('Disconnect'))
-              : FilledButton(onPressed: _togglePcal, child: const Text('Connect')),
+              ? _offBtn(fg, 'Disconnect', _togglePcal)
+              : _onBtn('Connect', _togglePcal),
     );
   }
 
@@ -4630,7 +4668,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       sub = 'One-time reconnect needed to allow this';
       trailing = _gmailBusy
           ? _spinner()
-          : FilledButton(onPressed: _connectGmail, child: const Text('Reconnect'));
+          : _onBtn('Reconnect', _connectGmail);
     } else {
       final on = ExtraService.switchedOn(f);
       sub = on ? 'On' : hint;
@@ -4695,65 +4733,41 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
           : _tgBusy
               ? _spinner()
               : linked
-                  ? OutlinedButton(onPressed: _toggleTelegram, child: const Text('Disconnect'))
-                  : FilledButton(onPressed: _toggleTelegram, child: const Text('Connect')),
+                  ? _offBtn(fg, 'Disconnect', _toggleTelegram)
+                  : _onBtn('Connect', _toggleTelegram),
     );
   }
 
   Widget _gmailRow(Color fg) {
     final on = GmailService.connected;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: GlassBox(
-        radius: 16,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.mail_outline_rounded, color: fg, size: 22),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Gmail', style: TextStyle(fontSize: 15, color: fg)),
-                      Text(
-                        !_gmailReady
-                            ? 'Not set up on the backend yet'
-                            : on
-                                ? (GmailService.email.isEmpty ? 'Connected' : 'Connected: ${GmailService.email}')
-                                : 'Let Zara read and manage your email',
-                        style: TextStyle(fontSize: 12, color: fg.withAlpha(150)),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_gmailBusy)
-                  const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                else if (_gmailReady)
-                  on
-                      ? OutlinedButton(onPressed: _disconnectGmail, child: const Text('Disconnect'))
-                      : FilledButton(onPressed: _connectGmail, child: const Text('Connect')),
-              ],
-            ),
-            if (_gmailNote.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(_gmailNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
-            ],
-          ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _connRow(
+          fg,
+          Icons.mail_outline_rounded,
+          'Gmail',
+          !_gmailReady
+              ? 'Not set up on the backend yet'
+              : on
+                  ? (GmailService.email.isEmpty ? 'Connected' : 'Connected: ${GmailService.email}')
+                  : 'Let Zara read and manage your email',
+          _gmailBusy
+              ? _spinner()
+              : !_gmailReady
+                  ? const SizedBox.shrink()
+                  : on
+                      ? _offBtn(fg, 'Disconnect', _disconnectGmail)
+                      : _onBtn('Connect', _connectGmail),
         ),
-      ),
+        if (_gmailNote.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 38, bottom: 6),
+            child: Text(_gmailNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
+          ),
+      ],
     );
   }
-
-  final apps = const {
-    'Gmail': Icons.mail_outline_rounded,
-    'WhatsApp': Icons.chat_bubble_outline_rounded,
-    'Instagram': Icons.camera_alt_outlined,
-    'Facebook': Icons.groups_outlined,
-  };
 
   Future<void> _test() async {
     if (backendUrl.startsWith('PASTE')) {
@@ -4833,179 +4847,55 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
           SafeArea(
             bottom: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-              child: Glass(
-                radius: 26,
-                blur: 20,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 7,
-                ),
-                child: Row(
-                  children: [
-                    if (!widget.embedded) ...[
-                      GlassIconButton(
-                        icon: Icons.arrow_back_rounded,
-                        tip: 'Back',
-                        onTap: () => Navigator.pop(context),
-                      ),
-                      const SizedBox(width: 10),
-                    ] else
-                      const SizedBox(width: 8),
-                    Text(
-                      'Skills',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: fg,
-                      ),
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+              child: Row(
+                children: [
+                  if (!widget.embedded) ...[
+                    GlassIconButton(
+                      icon: Icons.arrow_back_rounded,
+                      tip: 'Back',
+                      onTap: () => Navigator.pop(context),
                     ),
+                    const SizedBox(width: 10),
                   ],
-                ),
+                  Text('Skills', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: fg)),
+                ],
               ),
             ),
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+              padding: const EdgeInsets.fromLTRB(20, 0, 16, 24),
               children: [
-                Glass(
-                  radius: 24,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Zara backend',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: fg,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Your AI keys are kept on the backend, not in this app.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: fg.withAlpha(170),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Pop(
-                        onTap: _test,
-                        child: Container(
-                          height: 46,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(23),
-                            color: fg,
-                          ),
-                          child: Text(
-                            'Test connection',
-                            style: TextStyle(
-                              color: Zt.bg(isDark(context)),
-                              fontWeight: FontWeight.w700,
-                              fontSize: 16,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (_status.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          _status,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: fg,
-                          ),
-                        ),
-                      ],
-                    ],
+                _section(fg, 'Connections'),
+                _gmailRow(fg),
+                _deviceRow(fg, Icons.contacts_outlined, 'Contacts', 'Call and save by name', DeviceService.contactsOn, true),
+                _deviceRow(fg, Icons.photo_library_outlined, 'Gallery', 'Find and use your photos', DeviceService.galleryOn, false),
+                _pcalRow(fg),
+                _googleRow(fg, 'calendar', Icons.event_rounded, 'Google Calendar', 'Events in your Google Calendar'),
+                _googleRow(fg, 'tasks', Icons.checklist_rounded, 'Google Tasks', 'Your to-do list'),
+                _googleRow(fg, 'drive', Icons.folder_open_rounded, 'Google Drive', 'Find, read and save files'),
+                _googleRow(fg, 'youtube', Icons.smart_display_outlined, 'YouTube', 'Search videos, playlists and likes'),
+                _telegramRow(fg),
+                if (_devNote.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 38, bottom: 6),
+                    child: Text(_devNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
                   ),
-                ),
-                const SizedBox(height: 14),
-                Glass(
-                  radius: 24,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Connections',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: fg,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      _gmailRow(fg),
-                      _deviceRow(fg, Icons.contacts_outlined, 'Contacts', 'Find numbers, save contacts, call by name', DeviceService.contactsOn, true),
-                      _deviceRow(fg, Icons.photo_library_outlined, 'Gallery', 'Use, find and count photos (by what is in them)', DeviceService.galleryOn, false),
-                      _pcalRow(fg),
-                      _googleRow(fg, 'calendar', Icons.event_rounded, 'Google Calendar', 'Events in your Google Calendar'),
-                      _googleRow(fg, 'tasks', Icons.checklist_rounded, 'Google Tasks', 'Your to-do list'),
-                      _googleRow(fg, 'drive', Icons.folder_open_rounded, 'Google Drive', 'Find, read and save files'),
-                      _googleRow(fg, 'youtube', Icons.smart_display_outlined, 'YouTube', 'Search videos, your playlists and likes'),
-                      _telegramRow(fg),
-                      if (_devNote.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8, left: 4),
-                          child: Text(_devNote, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(190))),
-                        ),
-                      for (final e in apps.entries.where((e) => e.key != 'Gmail'))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: GlassBox(
-                            radius: 16,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(e.value, color: fg, size: 22),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Text(
-                                    e.key,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      color: fg,
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  'Coming soon',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: fg.withAlpha(150),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
+                _connRow(fg, Icons.more_horiz_rounded, 'WhatsApp, Instagram, Facebook', 'Coming soon', const SizedBox.shrink()),
+                _section(fg, 'App'),
+                _connRow(fg, Icons.cloud_outlined, 'Zara backend', 'Your AI keys stay on the backend', _onBtn('Test', _test)),
+                if (_status.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 38, bottom: 6),
+                    child: Text(_status, style: TextStyle(fontSize: 13, color: fg)),
                   ),
-                ),
-                const SizedBox(height: 14),
-                Glass(
-                  radius: 24,
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          kBuildNumber == 0 ? 'Zara (local build)' : 'Zara $kVersionLabel',
-                          style: TextStyle(fontWeight: FontWeight.w700, color: fg),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => UpdateCheck.manual(context),
-                        child: const Text('Check for update'),
-                      ),
-                    ],
-                  ),
+                _connRow(
+                  fg,
+                  Icons.info_outline_rounded,
+                  kBuildNumber == 0 ? 'Zara (local build)' : 'Zara $kVersionLabel',
+                  '',
+                  _onBtn('Check for update', () => UpdateCheck.manual(context)),
                 ),
               ],
             ),

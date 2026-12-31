@@ -24,6 +24,8 @@ class ZaraPlus {
   static final ValueNotifier<int> assist = ValueNotifier(0);
   // Goes up when the panel leaves the screen.
   static final ValueNotifier<int> hidden = ValueNotifier(0);
+  // true while the chat history drawer is open (the bottom tabs step aside)
+  static final ValueNotifier<bool> drawerOpen = ValueNotifier(false);
   static const fastVoiceKey = 'zara_fast_voice';
 
   static Future<bool> _yes(String method, [Map<String, dynamic>? args]) async {

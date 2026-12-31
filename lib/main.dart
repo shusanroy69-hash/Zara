@@ -506,6 +506,7 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         if (!widget.panel) {
+          _dropCh.setMethodCallHandler(_onDrop);
           UpdateCheck.run(context);
           PushService.start(context);
           ZaraPlus.askOverlayOnce(context);
@@ -3843,7 +3844,7 @@ class _ChatScreenState extends State<ChatScreen> {
       top: false,
       bottom: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 2, narrow ? 8 : 10, 0),
+        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 2, narrow ? 8 : 10, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4021,195 +4022,33 @@ class _ChatScreenState extends State<ChatScreen> {
     return date;
   }
 
-  List<Widget> _chatRows(Color fg) {
-    final list = List<Chat>.from(_chats)..sort((a, b) => b.updated.compareTo(a.updated));
-    final out = <Widget>[];
-    String lastKey = '';
+  bool _searching = false;
+  String _chatQuery = '';
 
-    for (final c in list) {
-      final d = DateTime.fromMillisecondsSinceEpoch(c.updated);
-      final key = '${d.year}-${d.month}-${d.day}';
-
-      if (key != lastKey) {
-        lastKey = key;
-        out.add(Padding(
-          padding: EdgeInsets.only(top: out.isEmpty ? 0 : 10, bottom: 8),
-          child: Text(_dayTitle(d), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: fg.withAlpha(190))),
-        ));
-      }
-
-      // when this chat was started (first message); older chats without a time use the last-change time
-      var startMs = 0;
-      for (final m in c.msgs) {
-        if (m.ts > 0) {
-          startMs = m.ts;
-          break;
-        }
-      }
-      final st = DateTime.fromMillisecondsSinceEpoch(startMs > 0 ? startMs : c.updated);
-      final sameDay = st.year == d.year && st.month == d.month && st.day == d.day;
-      final started = sameDay ? 'Started ${_clock12(st)}' : 'Started ${st.day} ${_monthNames[st.month - 1]}, ${_clock12(st)}';
-
-      out.add(Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Pop(
-          onTap: () => _openChat(c),
-          child: GlassBox(
-            highlight: c.id == _chat.id,
-            padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+  // one flat line in the drawer: chat bubble, title, optional small second line
+  Widget _drawerRow(Color fg, String title, {String? sub, bool selected = false, required VoidCallback onTap, VoidCallback? onLongPress}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+      child: Material(
+        color: selected ? fg.withAlpha(22) : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             child: Row(
               children: [
+                Icon(Icons.chat_bubble_outline_rounded, size: 20, color: fg),
+                const SizedBox(width: 16),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        c.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: fg),
-                      ),
-                      Text(started, style: TextStyle(fontSize: 12, color: fg.withAlpha(150))),
+                      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, color: fg)),
+                      if (sub != null) Text(sub, style: TextStyle(fontSize: 12, color: fg.withAlpha(130))),
                     ],
-                  ),
-                ),
-                GlassIconButton(
-                  icon: Icons.delete_outline_rounded,
-                  size: 32,
-                  tip: 'Delete chat',
-                  onTap: () => _deleteChat(c),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ));
-    }
-    return out;
-  }
-
-  Widget _drawer() {
-    final fg = fgOf(context);
-    final pinnedItems = <Widget>[];
-    for (final chat in _chats) {
-      for (final message in chat.msgs.where((m) => m.isPinned)) {
-        pinnedItems.add(
-          Padding(
-            padding: const EdgeInsets.only(bottom: 7),
-            child: Pop(
-              onTap: () => _openChat(chat),
-              child: GlassBox(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                child: Row(
-                  children: [
-                    const Icon(Icons.push_pin_rounded, size: 16),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        message.text,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: fg),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-    }
-
-    return Drawer(
-      backgroundColor: Zt.bg(isDark(context)),
-      elevation: 0,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Glass(
-            radius: 28,
-            blur: 24,
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              children: [
-                Pop(
-                  onTap: () {
-                    if (_loading) {
-                      _note('Stop the current response first.');
-                      return;
-                    }
-
-                    Navigator.pop(context);
-                    _newChat();
-                  },
-                  child: GlassBox(
-                    highlight: true,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.add_rounded, color: fg),
-                        const SizedBox(width: 10),
-                        Text(
-                          'New chat',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: fg,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(4, 16, 4, 8),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Chat history',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: _chats.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No chats yet',
-                            style: TextStyle(
-                              color: fg.withAlpha(150),
-                            ),
-                          ),
-                        )
-                      : ListView(
-                          padding: EdgeInsets.zero,
-                          children: [
-                            if (pinnedItems.isNotEmpty) ...[
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Text('Pinned messages',
-                                    style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
-                              ),
-                              ...pinnedItems,
-                              const Divider(height: 18),
-                            ],
-                            ..._chatRows(fg),
-                          ],
-                        ),
-                ),
-                Align(
-                  alignment: Alignment.bottomRight,
-                  child: IconButton(
-                    tooltip: 'Settings',
-                    icon: Icon(Icons.settings_rounded, color: fg),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentSettingsScreen()));
-                    },
                   ),
                 ),
               ],
@@ -4218,7 +4057,185 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
-  }  // ---------- main screen ----------
+  }
+
+  Widget _drawerHeading(Color fg, String text, {bool small = false}) => Padding(
+        padding: EdgeInsets.fromLTRB(20, small ? 10 : 22, 20, 6),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: small ? 12.5 : 16,
+                fontWeight: small ? FontWeight.w600 : FontWeight.w800,
+                color: small ? fg.withAlpha(130) : fg)),
+      );
+
+  List<Widget> _chatRows(Color fg, String query) {
+    final list = List<Chat>.from(_chats)..sort((a, b) => b.updated.compareTo(a.updated));
+    final out = <Widget>[];
+    var lastKey = '';
+
+    for (final c in list) {
+      if (query.isNotEmpty && !c.title.toLowerCase().contains(query) && !c.msgs.any((m) => m.text.toLowerCase().contains(query))) {
+        continue;
+      }
+      final d = DateTime.fromMillisecondsSinceEpoch(c.updated);
+      final key = '${d.year}-${d.month}-${d.day}';
+      if (key != lastKey) {
+        lastKey = key;
+        out.add(_drawerHeading(fg, _dayTitle(d), small: true));
+      }
+      out.add(_drawerRow(fg, c.title, selected: c.id == _chat.id, onTap: () => _openChat(c), onLongPress: () => _deleteChat(c)));
+    }
+    if (out.isEmpty) {
+      out.add(Padding(
+        padding: const EdgeInsets.all(20),
+        child: Text(query.isEmpty ? 'No chats yet' : 'Nothing found', style: TextStyle(color: fg.withAlpha(140))),
+      ));
+    }
+    return out;
+  }
+
+  Widget _drawerCircle(Color fg, IconData icon, String tip, VoidCallback onTap, {double size = 48, Color? fill}) => Tooltip(
+        message: tip,
+        child: Material(
+          color: fill ?? fg.withAlpha(20),
+          shape: CircleBorder(side: BorderSide(color: fg.withAlpha(30))),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(width: size, height: size, child: Icon(icon, color: fg, size: size * 0.5)),
+          ),
+        ),
+      );
+
+  Widget _drawer() {
+    final fg = fgOf(context);
+    final back = Zt.surface(isDark(context));
+    final query = _searching ? _chatQuery.trim().toLowerCase() : '';
+
+    final pinned = <Widget>[];
+    for (final chat in _chats) {
+      for (final message in chat.msgs.where((m) => m.isPinned)) {
+        if (query.isNotEmpty && !message.text.toLowerCase().contains(query)) continue;
+        String? when;
+        if (message.ts > 0) {
+          final t = DateTime.fromMillisecondsSinceEpoch(message.ts);
+          when = '${t.day} ${_monthNames[t.month - 1]} ${t.year}, ${_clock12(t)}';
+        }
+        pinned.add(_drawerRow(fg, message.text.replaceAll('\n', ' '), sub: when, onTap: () => _openChat(chat)));
+      }
+    }
+
+    return Drawer(
+      width: math.min(MediaQuery.of(context).size.width * 0.82, 360),
+      backgroundColor: back,
+      elevation: 0,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 12, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _searching
+                            ? TextField(
+                                autofocus: true,
+                                style: TextStyle(color: fg, fontSize: 17),
+                                cursorColor: fg,
+                                decoration: const InputDecoration(hintText: 'Search chats', border: InputBorder.none),
+                                onChanged: (v) => setState(() => _chatQuery = v),
+                              )
+                            : Text('Zara', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: fg)),
+                      ),
+                      _drawerCircle(fg, _searching ? Icons.close_rounded : Icons.search_rounded, 'Search', () {
+                        setState(() {
+                          _searching = !_searching;
+                          _chatQuery = '';
+                        });
+                      }),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.only(bottom: 96),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: ListTile(
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                          horizontalTitleGap: 16,
+                          leading: Icon(Icons.edit_square, color: fg, size: 22),
+                          title: Text('New chat', style: TextStyle(fontSize: 16, color: fg)),
+                          onTap: () {
+                            if (_loading) {
+                              _note('Stop the current response first.');
+                              return;
+                            }
+                            Navigator.pop(context);
+                            _newChat();
+                          },
+                        ),
+                      ),
+                      if (pinned.isNotEmpty) ...[_drawerHeading(fg, 'Pinned'), ...pinned],
+                      _drawerHeading(fg, 'Chats'),
+                      ..._chatRows(fg, query),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            // settings floats over the list, the list stays visible behind it
+            Positioned(
+              right: 16,
+              bottom: 14,
+              child: _drawerCircle(fg, Icons.settings_rounded, 'Settings', () {
+                Navigator.pop(context);
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentSettingsScreen()));
+              }, size: 56, fill: back.withAlpha(190)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------- drag and drop from other apps (anywhere on the screen) ----------
+  static const _dropCh = MethodChannel('zara/drop');
+  bool _dragging = false;
+
+  Future<void> _onDrop(MethodCall call) async {
+    if (!mounted) return;
+    if (call.method == 'over') {
+      setState(() => _dragging = call.arguments == true);
+      return;
+    }
+    if (call.method != 'drop') return;
+    final data = call.arguments as Map;
+    setState(() => _dragging = false);
+    ZaraPlus.assist.value++; // show the chat tab
+    if (_loading || _preparing) {
+      _note('Wait until Zara finishes responding, then drop again.');
+      return;
+    }
+    final files = [
+      for (final f in (data['files'] as List).whereType<Map>())
+        ZaraAttachment.create(name: f['name'].toString(), path: f['path'].toString(), size: (f['size'] as num).toInt())
+    ];
+    _addAttachments(files);
+    final text = (data['text'] ?? '').toString();
+    if (files.isEmpty && text.isNotEmpty) {
+      _setText(_joinText(_ctrl.text, text));
+    } else if (files.isEmpty) {
+      _note('This item could not be added.');
+    }
+  }
+
+  // ---------- main screen ----------
 
   @override
   Widget build(BuildContext context) {
@@ -4243,7 +4260,13 @@ class _ChatScreenState extends State<ChatScreen> {
       backgroundColor: Colors.transparent,
       drawer: _drawer(),
       onDrawerChanged: (open) {
-        if (open) _refreshChats();
+        ZaraPlus.drawerOpen.value = open;
+        if (open) {
+          _refreshChats();
+        } else {
+          _searching = false;
+          _chatQuery = '';
+        }
       },
       body: Column(
         children: [
@@ -4314,6 +4337,22 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     ),
     if (MusicController.instance.locked) const TouchLockOverlay(),
+    if (_dragging)
+      Positioned.fill(
+        child: IgnorePointer(
+          child: Container(
+            margin: const EdgeInsets.all(10),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Zt.bg(dark).withAlpha(225),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: const Color(0xFF6C8CFF), width: 2),
+            ),
+            child: Text('Drop files here',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: fgOf(context), decoration: TextDecoration.none)),
+          ),
+        ),
+      ),
       ],
       ),
       ),

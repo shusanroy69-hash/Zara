@@ -102,14 +102,15 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
         ),
-        if (!keyboard)
-          SafeArea(
+        ValueListenableBuilder<bool>(
+          valueListenable: ZaraPlus.drawerOpen,
+          builder: (context, drawer, _) => keyboard || drawer ? const SizedBox.shrink() : SafeArea(
             top: false,
             child: Container(
               decoration: BoxDecoration(
                 border: Border(top: BorderSide(color: fgOf(context).withAlpha(22), width: 0.6)),
               ),
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 0),
               child: Row(
                 children: [
                   _btn(0, Icons.article_rounded, Icons.article_outlined, 'Reports'),
@@ -119,6 +120,7 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
           ),
+        ),
       ],
     ));
   }

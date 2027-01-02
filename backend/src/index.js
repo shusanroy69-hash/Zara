@@ -8,6 +8,7 @@ import { handleExtras } from './extras.js';
 import { handleReports, runDaily } from './reports.js';
 import { handlePush } from './push.js';
 import { handleSchedule, runSchedule } from './schedule.js';
+import { handleAccount } from './account.js';
 
 // Zara backend (Cloudflare Worker)
 // OpenRouter added as an additional AI provider and fallback.
@@ -994,6 +995,10 @@ export default {
 
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith('/account/') || url.pathname.startsWith('/admin/') || (env.ADMIN_PATH && url.pathname === '/' + env.ADMIN_PATH)) {
+      return handleAccount(request, env, url);
+    }
 
     if (request.method === 'GET' && url.pathname === '/') {
       return new Response('Zara backend is running.', {

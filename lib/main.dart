@@ -17,6 +17,7 @@ import 'account_screen.dart';
 import 'chat_store.dart';
 import 'glass_ui.dart';
 import 'config.dart';
+import 'consent.dart';
 import 'chat_blocks.dart';
 import 'attachment_models.dart';
 import 'attachment_pipeline.dart';
@@ -79,6 +80,7 @@ Future<void> main() async {
         url: supabaseUrl,
         anonKey: supabasePublishableKey,
       );
+      await Consent.enforce();
       authReady = true;
     } else {
       authError = 'Supabase URL or Publishable Key is not configured in lib/config.dart.';
@@ -129,6 +131,7 @@ Future<void> panelMain() async {
   var ready = false;
   try {
     await Supabase.initialize(url: supabaseUrl, anonKey: supabasePublishableKey);
+    await Consent.enforce();
     ready = true;
   } catch (_) {}
   runApp(MaterialApp(
@@ -145,7 +148,11 @@ Future<void> panelMain() async {
       ),
       child: child ?? const SizedBox.shrink(),
     ),
-    home: ready ? const ChatScreen(panel: true) : const SizedBox.shrink(),
+    home: !ready
+        ? const SizedBox.shrink()
+        : Consent.accepted && Supabase.instance.client.auth.currentSession != null
+            ? const ChatScreen(panel: true)
+            : const PanelSignIn(),
   ));
 }
 
@@ -198,7 +205,7 @@ class AuthGate extends StatelessWidget {
       stream: client.auth.onAuthStateChange,
       builder: (context, snapshot) {
         final session = snapshot.data?.session ?? client.auth.currentSession;
-        if (session == null) return const AuthScreen();
+        if (session == null || !Consent.accepted) return const AuthScreen();
 
         final metadata = session.user.userMetadata ?? {};
         final nickname = (metadata['nickname'] ?? '').toString().trim();
@@ -225,8 +232,19 @@ class AuthScreen extends StatefulWidget {
   State<AuthScreen> createState() => _AuthScreenState();
 }
 
-class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
+class _AuthScreenState extends State<AuthScreen>
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   bool _busy = false;
+  bool _privacy = false;
+  bool _terms = false;
+  bool _warn = false; // the button was pressed before both boxes were ticked
+  // Soft glow that draws the eye to the checkboxes, and a shake for a blocked tap.
+  late final AnimationController _pulse =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat(reverse: true);
+  late final AnimationController _shake =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 450));
+
+  bool get _agreed => _privacy && _terms;
   String _message = '';
   Timer? _timeout;
 
@@ -240,6 +258,8 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timeout?.cancel();
+    _pulse.dispose();
+    _shake.dispose();
     super.dispose();
   }
 
@@ -257,6 +277,13 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
   Future<void> _google() async {
     if (_busy) return; // no repeated taps while signing in
 
+    if (!_agreed) {
+      HapticFeedback.mediumImpact();
+      setState(() => _warn = true);
+      _shake.forward(from: 0);
+      return;
+    }
+
     setState(() {
       _busy = true;
       _message = '';
@@ -268,6 +295,7 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
     });
 
     try {
+      await Consent.accept();
       final opened = await Supabase.instance.client.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: 'io.srehub.yourzara://login-callback/',
@@ -294,6 +322,116 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  Future<void> _openPage(String url) async {
+    var ok = false;
+    try {
+      ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!ok && mounted) setState(() => _message = 'Could not open the page. Please try again.');
+  }
+
+  void _tick(bool privacy, bool value) {
+    setState(() {
+      if (privacy) {
+        _privacy = value;
+      } else {
+        _terms = value;
+      }
+      if (_agreed) {
+        _warn = false;
+        _pulse.stop();
+      } else if (!_pulse.isAnimating) {
+        _pulse.repeat(reverse: true);
+      }
+    });
+  }
+
+  Widget _consentRow(Color fg, bool privacy, String before, String link, String url) {
+    final value = privacy ? _privacy : _terms;
+    final style = TextStyle(fontSize: 13, height: 1.35, color: fg);
+    return Row(
+      children: [
+        Checkbox(
+          value: value,
+          activeColor: const Color(0xFF4285F4),
+          checkColor: Colors.white,
+          side: BorderSide(color: _warn && !value ? const Color(0xFFFF6B6B) : fg.withAlpha(190), width: 2),
+          onChanged: (v) => _tick(privacy, v ?? false),
+        ),
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _tick(privacy, !value),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Text.rich(
+                TextSpan(
+                  style: style,
+                  children: [
+                    TextSpan(text: before),
+                    WidgetSpan(
+                      alignment: PlaceholderAlignment.baseline,
+                      baseline: TextBaseline.alphabetic,
+                      child: GestureDetector(
+                        onTap: () => _openPage(url),
+                        child: Text(
+                          link,
+                          style: style.copyWith(
+                            color: const Color(0xFF5B9BFF),
+                            fontWeight: FontWeight.w700,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const TextSpan(text: '.'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _consentBox(Color fg) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([_pulse, _shake]),
+      builder: (_, __) {
+        final t = _shake.value;
+        final dx = _shake.isAnimating ? 9 * (1 - t) * ((t * 8).floor().isEven ? 1 : -1) : 0.0;
+        final Color edge = _agreed
+            ? const Color(0xFF4CAF50)
+            : _warn
+                ? const Color(0xFFFF6B6B)
+                : const Color(0xFF4285F4).withAlpha(90 + (165 * _pulse.value).round());
+        return Transform.translate(
+          offset: Offset(dx.toDouble(), 0),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(4, 12, 10, 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: edge, width: 1.8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, bottom: 2),
+                  child: Text('Before you continue',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: fg)),
+                ),
+                _consentRow(fg, true, 'I have read and agree to the ', 'Privacy Policy', kPrivacyUrl),
+                _consentRow(fg, false, 'I am 18 or older and agree to the ', 'Terms of Use', kTermsUrl),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -327,12 +465,25 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 15, color: fg.withAlpha(220)),
                   ),
-                  const SizedBox(height: 30),
+                  const SizedBox(height: 22),
+                  _consentBox(fg),
+                  if (_warn) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Please accept the Privacy Policy and Terms of Use to continue.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Color(0xFFFF6B6B), fontSize: 13),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
 
-                  // The one and only sign-in button.
+                  // The one and only sign-in button. Dimmed until both boxes are ticked.
                   Pop(
                     onTap: _busy ? null : _google,
-                    child: Container(
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 250),
+                      opacity: _agreed ? 1 : 0.45,
+                      child: Container(
                       height: 58,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
@@ -378,6 +529,7 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
                           ),
                         ],
                       ),
+                    ),
                     ),
                   ),
 

@@ -113,7 +113,7 @@ class LiveCard extends StatelessWidget {
                     last,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, color: fg.withAlpha(150)),
+                    style: TextStyle(fontSize: 12.5, color: fg.withAlpha(210)),
                   ),
                 ],
               ),
@@ -136,7 +136,7 @@ class LiveCard extends StatelessWidget {
                         : const Color(0xFF2BB673),
               ),
             const SizedBox(width: 4),
-            Icon(Icons.open_in_full_rounded, size: 16, color: fg.withAlpha(120)),
+            Icon(Icons.open_in_full_rounded, size: 16, color: fg.withAlpha(180)),
           ],
         ),
       ),
@@ -196,7 +196,7 @@ class _LiveScreenState extends State<LiveScreen> {
 
   Widget _label(String t, Color fg) => Padding(
         padding: const EdgeInsets.only(top: 14, bottom: 6),
-        child: Text(t, style: TextStyle(fontSize: 12, letterSpacing: 0.6, color: fg.withAlpha(140), fontWeight: FontWeight.w700)),
+        child: Text(t, style: TextStyle(fontSize: 12, letterSpacing: 0.6, color: fg.withAlpha(200), fontWeight: FontWeight.w700)),
       );
 
   Widget _emailView(Map<String, dynamic> l, Color fg, bool d) {
@@ -211,7 +211,7 @@ class _LiveScreenState extends State<LiveScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(width: 64, child: Text(k, style: TextStyle(fontSize: 13, color: fg.withAlpha(140)))),
+              SizedBox(width: 64, child: Text(k, style: TextStyle(fontSize: 13, color: fg.withAlpha(200)))),
               Expanded(child: Text(v, style: TextStyle(fontSize: 14, color: fg, fontWeight: FontWeight.w600))),
             ],
           ),
@@ -366,7 +366,7 @@ class _LiveScreenState extends State<LiveScreen> {
                       if ((r['sub'] ?? '').toString().isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 3),
-                          child: Text(r['sub'].toString(), style: TextStyle(fontSize: 13, color: fg.withAlpha(160))),
+                          child: Text(r['sub'].toString(), style: TextStyle(fontSize: 13, color: fg.withAlpha(220))),
                         ),
                     ],
                   ),
@@ -446,7 +446,7 @@ class _LiveScreenState extends State<LiveScreen> {
                 for (final em in (c['emails'] is List ? c['emails'] as List : const []))
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(em.toString(), style: TextStyle(fontSize: 13.5, color: fg.withAlpha(170))),
+                    child: Text(em.toString(), style: TextStyle(fontSize: 13.5, color: fg.withAlpha(220))),
                   ),
               ],
             ),
@@ -776,7 +776,7 @@ class _PhotoFinderScreenState extends State<PhotoFinderScreen> {
                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
                 child: Text(
                   '${_cur + 1} of ${list.length}  ·  ${list[_cur].createDateTime.toString().substring(0, 16)}',
-                  style: TextStyle(fontSize: 12.5, color: fg.withAlpha(140)),
+                  style: TextStyle(fontSize: 12.5, color: fg.withAlpha(200)),
                 ),
               ),
               Padding(

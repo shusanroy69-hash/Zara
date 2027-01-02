@@ -161,9 +161,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       suffixIcon: suffix,
       filled: true,
       fillColor: fg.withAlpha(14),
-      labelStyle: TextStyle(color: fg.withAlpha(170)),
-      hintStyle: TextStyle(color: fg.withAlpha(110)),
-      helperStyle: TextStyle(color: fg.withAlpha(130)),
+      labelStyle: TextStyle(color: fg.withAlpha(220)),
+      hintStyle: TextStyle(color: fg.withAlpha(170)),
+      helperStyle: TextStyle(color: fg.withAlpha(190)),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       border: b(fg.withAlpha(50)),
       enabledBorder: b(fg.withAlpha(50)),
@@ -742,7 +742,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       onPressed: _busy ? null : _skip,
                       child: Text(
                         'Skip for now',
-                        style: TextStyle(color: fg.withAlpha(170), fontSize: 14),
+                        style: TextStyle(color: fg.withAlpha(220), fontSize: 14),
                       ),
                     ),
                   )
@@ -752,7 +752,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       onPressed: _busy ? null : _clearOptional,
                       child: Text(
                         'Clear optional details',
-                        style: TextStyle(color: fg.withAlpha(170), fontSize: 14),
+                        style: TextStyle(color: fg.withAlpha(220), fontSize: 14),
                       ),
                     ),
                   ),

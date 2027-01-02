@@ -332,7 +332,7 @@ class MusicBar extends StatelessWidget {
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => Container(
                           color: Zt.raised(d),
-                          child: Icon(Icons.music_note_rounded, color: fg.withAlpha(160)),
+                          child: Icon(Icons.music_note_rounded, color: fg.withAlpha(220)),
                         ),
                       ),
                     ),
@@ -351,7 +351,7 @@ class MusicBar extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           m.errorText.isNotEmpty ? m.errorText : (m.note.isNotEmpty ? m.note : (m.playing ? 'Playing' : 'Paused')),
-                          style: TextStyle(fontSize: 11.5, color: fg.withAlpha(150)),
+                          style: TextStyle(fontSize: 11.5, color: fg.withAlpha(210)),
                         ),
                       ],
                     ),
@@ -370,7 +370,7 @@ class MusicBar extends StatelessWidget {
               ),
               Row(
                 children: [
-                  Text(_fmt(m.pos), style: TextStyle(fontSize: 11, color: fg.withAlpha(150))),
+                  Text(_fmt(m.pos), style: TextStyle(fontSize: 11, color: fg.withAlpha(210))),
                   Expanded(
                     child: SliderTheme(
                       data: SliderTheme.of(context).copyWith(
@@ -386,7 +386,7 @@ class MusicBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  Text(_fmt(m.dur), style: TextStyle(fontSize: 11, color: fg.withAlpha(150))),
+                  Text(_fmt(m.dur), style: TextStyle(fontSize: 11, color: fg.withAlpha(210))),
                 ],
               ),
               Row(

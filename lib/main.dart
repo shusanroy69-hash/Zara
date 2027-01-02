@@ -102,6 +102,14 @@ ThemeData zaraTheme(bool dark) => ThemeData(
               surface: Zt.surface(dark),
               onSurface: Zt.text(dark),
               outline: Zt.line(dark),
+              outlineVariant: Zt.line(dark),
+              onSurfaceVariant: Zt.text(dark).withAlpha(210),
+              surfaceTint: Colors.transparent,
+              surfaceContainerLowest: Zt.bg(dark),
+              surfaceContainerLow: Zt.surface(dark),
+              surfaceContainer: Zt.surface(dark),
+              surfaceContainerHigh: Zt.surface(dark),
+              surfaceContainerHighest: Zt.raised(dark),
             ),
             scaffoldBackgroundColor: Colors.transparent,
             dividerColor: Zt.line(dark),
@@ -317,7 +325,7 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
                   Text(
                     'Sign in to continue',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 15, color: fg.withAlpha(180)),
+                    style: TextStyle(fontSize: 15, color: fg.withAlpha(220)),
                   ),
                   const SizedBox(height: 30),
 
@@ -385,7 +393,7 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
                   Text(
                     'Your account and chats are protected by Supabase authentication.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11, color: fg.withAlpha(130)),
+                    style: TextStyle(fontSize: 11, color: fg.withAlpha(190)),
                   ),
                 ],
               ),
@@ -3752,7 +3760,7 @@ class _ChatScreenState extends State<ChatScreen> {
               'AI can make mistakes. Please verify important information.',
               style: TextStyle(
                 fontSize: 10.5,
-                color: fg.withAlpha(135),
+                color: fg.withAlpha(195),
               ),
             ),
           ),
@@ -3794,7 +3802,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11,
-                          color: fg.withAlpha(130),
+                          color: fg.withAlpha(190),
                         ),
                       ),
                     ),
@@ -3859,7 +3867,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 fontSize: 15,
                 fontWeight: FontWeight.w400,
                 fontStyle: FontStyle.italic,
-                color: fg.withAlpha(115),
+                color: fg.withAlpha(175),
               ),
             ),
           ],
@@ -3882,7 +3890,7 @@ class _ChatScreenState extends State<ChatScreen> {
       top: false,
       bottom: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 2, narrow ? 8 : 10, 10),
+        padding: EdgeInsets.fromLTRB(narrow ? 8 : 10, 2, narrow ? 8 : 10, 14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -3963,7 +3971,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                             ? 'Add a message (optional)...'
                                             : 'Type a message...',
                                     hintStyle: TextStyle(
-                                      color: fg.withAlpha(130),
+                                      color: fg.withAlpha(190),
                                     ),
                                     border: InputBorder.none,
                                     isDense: true,
@@ -3988,13 +3996,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                       height: 22,
                                       child: Padding(
                                         padding: const EdgeInsets.all(2),
-                                        child: CircularProgressIndicator(strokeWidth: 2, color: fg.withAlpha(170)),
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: fg.withAlpha(220)),
                                       ),
                                     )
                                   : Icon(
                                       _listening ? Icons.stop_rounded : Icons.mic_rounded,
                                       size: 22,
-                                      color: _listening ? const Color(0xFFFF5252) : fg.withAlpha(170),
+                                      color: _listening ? const Color(0xFFFF5252) : fg.withAlpha(220),
                                     ),
                             ),
                           ),
@@ -4085,7 +4093,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, color: fg)),
-                      if (sub != null) Text(sub, style: TextStyle(fontSize: 12, color: fg.withAlpha(130))),
+                      if (sub != null) Text(sub, style: TextStyle(fontSize: 12, color: fg.withAlpha(190))),
                     ],
                   ),
                 ),
@@ -4103,7 +4111,7 @@ class _ChatScreenState extends State<ChatScreen> {
             style: TextStyle(
                 fontSize: small ? 12.5 : 16,
                 fontWeight: small ? FontWeight.w600 : FontWeight.w800,
-                color: small ? fg.withAlpha(130) : fg)),
+                color: small ? fg.withAlpha(190) : fg)),
       );
 
   List<Widget> _chatRows(Color fg, String query) {
@@ -4126,7 +4134,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (out.isEmpty) {
       out.add(Padding(
         padding: const EdgeInsets.all(20),
-        child: Text(query.isEmpty ? 'No chats yet' : 'Nothing found', style: TextStyle(color: fg.withAlpha(140))),
+        child: Text(query.isEmpty ? 'No chats yet' : 'Nothing found', style: TextStyle(color: fg.withAlpha(200))),
       ));
     }
     return out;
@@ -4136,7 +4144,7 @@ class _ChatScreenState extends State<ChatScreen> {
         message: tip,
         child: Material(
           color: fill ?? fg.withAlpha(20),
-          shape: CircleBorder(side: BorderSide(color: fg.withAlpha(30))),
+          shape: CircleBorder(side: BorderSide(color: fg.withAlpha(60))),
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: onTap,
@@ -4353,7 +4361,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                       _activity,
                                       style: TextStyle(
                                         fontSize: 11,
-                                        color: fgOf(context).withAlpha(150),
+                                        color: fgOf(context).withAlpha(210),
                                       ),
                                     ),
                                   ],
@@ -4556,7 +4564,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     sub,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: fg.withAlpha(140)),
+                    style: TextStyle(fontSize: 12, color: fg.withAlpha(200)),
                   ),
               ],
             ),
@@ -4574,15 +4582,21 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
         child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
       );
 
-  Widget _offBtn(Color fg, String label, VoidCallback onTap) => TextButton(
+  Widget _offBtn(Color fg, String label, VoidCallback onTap) => OutlinedButton(
         onPressed: onTap,
-        style: TextButton.styleFrom(visualDensity: VisualDensity.compact, foregroundColor: fg.withAlpha(140)),
-        child: Text(label),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: fg,
+          side: BorderSide(color: fg.withAlpha(90), width: 1.3),
+          shape: const StadiumBorder(),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          visualDensity: VisualDensity.compact,
+        ),
+        child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
       );
 
   Widget _section(Color fg, String t) => Padding(
         padding: const EdgeInsets.only(top: 18, bottom: 4),
-        child: Text(t, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg.withAlpha(130))),
+        child: Text(t, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg.withAlpha(190))),
       );
 
   Widget _spinner() => const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2));

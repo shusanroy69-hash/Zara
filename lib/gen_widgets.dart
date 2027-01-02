@@ -187,7 +187,7 @@ class GenFileJobs extends StatelessWidget {
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text('${j['name']}  \u00B7  ${j['status']}',
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: fg.withAlpha(170))),
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: fg.withAlpha(220))),
                 ),
               ],
             ),
@@ -274,7 +274,7 @@ class _GenFileCardState extends State<GenFileCard> {
         decoration: BoxDecoration(
           color: dark ? const Color(0x14FFFFFF) : const Color(0x0F000000),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: fg.withAlpha(36)),
+          border: Border.all(color: fg.withAlpha(60)),
         ),
         child: Row(
           children: [
@@ -295,7 +295,7 @@ class _GenFileCardState extends State<GenFileCard> {
                     _busy || _err || _status != 'File Ready' ? _status : '${typeLabel(ext)}  \u00B7  tap to preview',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: _err ? const Color(0xFFFF6B6B) : fg.withAlpha(150), fontSize: 11.5),
+                    style: TextStyle(color: _err ? const Color(0xFFFF6B6B) : fg.withAlpha(210), fontSize: 11.5),
                   ),
                 ],
               ),

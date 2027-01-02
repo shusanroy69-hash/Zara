@@ -414,7 +414,7 @@ class _ChatExportScreenState extends State<ChatExportScreen> {
                                           const SizedBox(height: 2),
                                           Text(
                                             '${_stamp(c.updated)}  ·  ${c.msgs.length} messages',
-                                            style: TextStyle(color: fg.withAlpha(150), fontSize: 12),
+                                            style: TextStyle(color: fg.withAlpha(210), fontSize: 12),
                                           ),
                                         ],
                                       ),

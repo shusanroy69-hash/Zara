@@ -194,7 +194,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         children: [
                           Text('Reports', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: fg)),
                           if (_day.isNotEmpty)
-                            Text('$_day  ${_niceTime()}', style: TextStyle(fontSize: 11.5, color: fg.withAlpha(150))),
+                            Text('$_day  ${_niceTime()}', style: TextStyle(fontSize: 11.5, color: fg.withAlpha(210))),
                         ],
                       ),
                     ),
@@ -219,7 +219,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
                   child: Row(
                     children: [
-                      Icon(Icons.location_city_rounded, size: 20, color: fg.withAlpha(170)),
+                      Icon(Icons.location_city_rounded, size: 20, color: fg.withAlpha(220)),
                       const SizedBox(width: 10),
                       Expanded(
                         child: TextField(
@@ -229,7 +229,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                           style: TextStyle(color: fg, fontSize: 15),
                           decoration: InputDecoration(
                             hintText: 'Your city (for weather)',
-                            hintStyle: TextStyle(color: fg.withAlpha(120)),
+                            hintStyle: TextStyle(color: fg.withAlpha(180)),
                             border: InputBorder.none,
                             isDense: true,
                           ),

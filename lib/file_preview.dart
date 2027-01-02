@@ -503,7 +503,7 @@ class _DocView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final paper = dark ? const Color(0xFF1A1F2B) : Colors.white;
+    final paper = dark ? const Color(0xFF121212) : Colors.white;
     final ink = dark ? const Color(0xFFE8EBF3) : const Color(0xFF1F2430);
 
     final children = <Widget>[];

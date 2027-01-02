@@ -64,7 +64,7 @@ class _AccountScreenState extends State<AccountScreen> {
         children: [
           SizedBox(
             width: 112,
-            child: Text(label, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(150))),
+            child: Text(label, style: TextStyle(fontSize: 12.5, color: fg.withAlpha(210))),
           ),
           Expanded(
             child: Text(value, style: TextStyle(fontSize: 13.5, color: fg, height: 1.25)),
@@ -148,7 +148,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       const SizedBox(height: 4),
                       Text(
                         user?.email ?? 'Signed in',
-                        style: TextStyle(fontSize: 13, color: fg.withAlpha(170)),
+                        style: TextStyle(fontSize: 13, color: fg.withAlpha(220)),
                       ),
                       const SizedBox(height: 12),
                       if (_profile == null || !_profile!.isComplete && !_profile!.hasOptional)
@@ -156,7 +156,7 @@ class _AccountScreenState extends State<AccountScreen> {
                           padding: const EdgeInsets.only(bottom: 10),
                           child: Text(
                             'Your profile is not set up yet. Add a few details so Zara can talk to you more naturally.',
-                            style: TextStyle(fontSize: 13, color: fg.withAlpha(170)),
+                            style: TextStyle(fontSize: 13, color: fg.withAlpha(220)),
                           ),
                         )
                       else

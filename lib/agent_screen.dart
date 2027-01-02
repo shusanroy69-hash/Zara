@@ -71,7 +71,7 @@ class _AgentSettingsScreenState extends State<AgentSettingsScreen> with WidgetsB
               ],
             ),
             const SizedBox(height: 6),
-            Text(text, style: TextStyle(fontSize: 13.5, height: 1.4, color: fg.withAlpha(170))),
+            Text(text, style: TextStyle(fontSize: 13.5, height: 1.4, color: fg.withAlpha(220))),
             ...below,
           ],
         ),

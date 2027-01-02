@@ -146,7 +146,7 @@ class CodeBlockView extends StatelessWidget {
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: const Color(0xFF111318),
+        color: const Color(0xFF0D0D0D),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isPrompt

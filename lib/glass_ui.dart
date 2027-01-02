@@ -15,18 +15,18 @@ bool isDark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
 
 class Zt {
   // Solar (light)
-  static const lightBg = Color(0xFFF8F7F4);
+  static const lightBg = Color(0xFFFFFFFF);
   static const lightSurface = Color(0xFFFFFFFF);
-  static const lightRaised = Color(0xFFEFEDE8); // user bubble, selected items
-  static const lightText = Color(0xFF1B1B1D);
-  static const lightLine = Color(0x1F000000);
+  static const lightRaised = Color(0xFFF0F0F0); // user bubble, selected items
+  static const lightText = Color(0xFF0D0D0D);
+  static const lightLine = Color(0x33000000);
 
   // Lunar (dark)
-  static const darkBg = Color(0xFF151516);
-  static const darkSurface = Color(0xFF1E1E20);
-  static const darkRaised = Color(0xFF2B2B2E);
-  static const darkText = Color(0xFFECECEE);
-  static const darkLine = Color(0x1FFFFFFF);
+  static const darkBg = Color(0xFF000000);
+  static const darkSurface = Color(0xFF121212);
+  static const darkRaised = Color(0xFF212121);
+  static const darkText = Color(0xFFF9F9F9);
+  static const darkLine = Color(0x3DFFFFFF);
 
   static Color bg(bool d) => d ? darkBg : lightBg;
   static Color surface(bool d) => d ? darkSurface : lightSurface;
@@ -114,7 +114,7 @@ class GlassBox extends StatelessWidget {
       fill = Zt.raised(d);
       line = null;
     } else {
-      fill = d ? const Color(0x0DFFFFFF) : const Color(0x0A000000);
+      fill = Zt.surface(d);
       line = Zt.line(d);
     }
 
@@ -122,7 +122,7 @@ class GlassBox extends StatelessWidget {
       decoration: BoxDecoration(
         color: fill,
         borderRadius: BorderRadius.circular(min(radius, 20)),
-        border: line == null ? null : Border.all(color: line, width: 1),
+        border: line == null ? null : Border.all(color: line, width: 1.3),
       ),
       child: Padding(padding: padding, child: child),
     );

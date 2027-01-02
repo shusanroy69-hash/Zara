@@ -66,7 +66,7 @@ class _HomeShellState extends State<HomeShell> {
                   borderRadius: BorderRadius.circular(14),
                   color: sel ? fg.withAlpha(30) : Colors.transparent,
                 ),
-                child: Icon(sel ? on : off, size: 22, color: sel ? fg : fg.withAlpha(140)),
+                child: Icon(sel ? on : off, size: 22, color: sel ? fg : fg.withAlpha(200)),
               ),
               const SizedBox(height: 1),
               Text(
@@ -75,7 +75,7 @@ class _HomeShellState extends State<HomeShell> {
                   fontSize: 10.5,
                   decoration: TextDecoration.none,
                   fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
-                  color: sel ? fg : fg.withAlpha(140),
+                  color: sel ? fg : fg.withAlpha(200),
                 ),
               ),
             ],
@@ -107,10 +107,7 @@ class _HomeShellState extends State<HomeShell> {
           builder: (context, drawer, _) => keyboard || drawer ? const SizedBox.shrink() : SafeArea(
             top: false,
             child: Container(
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: fgOf(context).withAlpha(22), width: 0.6)),
-              ),
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 0),
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 6),
               child: Row(
                 children: [
                   _btn(0, Icons.article_rounded, Icons.article_outlined, 'Reports'),

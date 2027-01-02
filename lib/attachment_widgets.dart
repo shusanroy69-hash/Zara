@@ -167,7 +167,7 @@ class _TrayChip extends StatelessWidget {
         ? const Color(0xFFFF6B6B)
         : warn
             ? const Color(0xFFFFB74D)
-            : fg.withAlpha(150);
+            : fg.withAlpha(210);
 
     Widget lead;
     if (a.kind == AttachKind.image) {
@@ -217,7 +217,7 @@ class _TrayChip extends StatelessWidget {
                         ].join(' · '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: fg.withAlpha(150), fontSize: 11),
+                        style: TextStyle(color: fg.withAlpha(210), fontSize: 11),
                       ),
                       const SizedBox(height: 2),
                       if (a.status == AttachStatus.uploading)
@@ -364,7 +364,7 @@ class MsgAttachments extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
                 color: fg.withAlpha(18),
-                border: Border.all(color: fg.withAlpha(40)),
+                border: Border.all(color: fg.withAlpha(60)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -405,7 +405,7 @@ class MsgAttachments extends StatelessWidget {
                                     : (r.note ?? 'Could not be read'),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: fg.withAlpha(150), fontSize: 10.5),
+                                style: TextStyle(color: fg.withAlpha(210), fontSize: 10.5),
                               ),
                             ),
                           ],
